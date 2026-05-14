@@ -1,0 +1,41 @@
+{
+  "stats": {
+    "signals": 1,
+    "skip_ob": 0,
+    "trades": 1,
+    "wins": 0,
+    "losses": 1,
+    "winrate": 0.0,
+    "pnl": -125.64,
+    "pf": 0.0,
+    "maxdd": 125.6,
+    "final": -25.64
+  },
+  "trades": [
+    {
+      "id": 1,
+      "time": "2025-03-31T20:30:00.000",
+      "bias": "SHORT",
+      "is_long": false,
+      "entry": 83279.1,
+      "sl": 83588.37,
+      "tp1": 82660.56,
+      "tp2": 82469.43,
+      "tp3": 82160.16,
+      "risk_usd": 2.0,
+      "pos_usd": 1000.0,
+      "ob_str": 4,
+      "rr": 2.0,
+      "eq_open": 100.0,
+      "exit": 93742.7,
+      "hit": "FORCE_CLOSE",
+      "pnl_pct": -12.56,
+      "pnl_usd": -125.64,
+      "status": "LOSS"
+    }
+  ],
+  "equity": [
+    100.0,
+    -25.644969746310792
+  ]
+}
