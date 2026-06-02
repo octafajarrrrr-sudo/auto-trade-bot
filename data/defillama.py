@@ -293,7 +293,7 @@ async def get_recent_hacks(days: int = 30) -> list:
             "chain":  h.get("chains", ["?"])[0] if h.get("chains") else "?",
         }
         for h in data
-        if h.get("date", 0) > cutoff
+        if (h.get("date") or 0) > cutoff
     ]
     return sorted(recent, key=lambda x: x["amount"], reverse=True)[:5]
 

@@ -21,7 +21,8 @@ from data.whale_tracker import purge_cache as purge_whale_cache
 from execution.risk_manager import calculate_position_size, state, reset_daily_equity
 from execution.paper_trader import open_position, evaluate_positions, _conn as paper_conn
 from core.journal import log_scan_run
-from execution.auto_trader import open_auto_trade
+from execution.auto_trader import open_auto_trade, sync_auto_trades
+from execution.health_monitor import health_check_loop
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -97,7 +98,7 @@ async def scanner_loop(app):
                         res = await _scanner_analyzer.quick_scan(sym)
                         return sym, res
                     except Exception as e:
-                        logger.error(f"quick_scan {sym}: {e}")
+                        logger.error(f"quick_scan {sym}: {e}", exc_info=True)
                         return sym, None
 
             tasks = [_scan_one(sym) for sym, _ in candidates]
@@ -132,14 +133,23 @@ async def scanner_loop(app):
                 exec_data = tech.get("execution", {})
                 entry_mode = exec_data.get("entry_mode", "")
                 
-                # Jika tidak ada setup OB (NO TRADE), jangan kirim ke Telegram
-                if "NO TRADE" in entry_mode:
-                    logger.info(f"Sinyal {sym} memiliki score tinggi ({score}) tapi di-skip karena {entry_mode}")
+                # Hanya kirim sinyal yang bisa dieksekusi (ada OB + SL valid)
+                exec_entry = exec_data.get("entry", 0)
+                exec_sl    = exec_data.get("sl", 0)
+                if "NO TRADE" in entry_mode or exec_entry == 0 or exec_sl == 0:
+                    logger.info(f"Sinyal {sym} di-skip — tidak ada OB/SL valid ({entry_mode})")
                     continue
                     
                 valid_signals_found += 1
                 valid_symbols.append(sym)
                 
+                # Simpan OB zone untuk dimonitor real-time
+                try:
+                    from execution.ob_monitor import store_ob_zone
+                    store_ob_zone(sym, bias, exec_data, score, tech)
+                except Exception as _e:
+                    logger.debug(f"ob store error: {_e}")
+
                 # Masukkan ke queue untuk execution loop
                 await signal_queue.put({
                     "symbol": sym,
@@ -293,23 +303,51 @@ async def execution_loop(app):
                 continue
 
             # Circuit breaker
-            if state.stop_trading_global:
-                logger.warning(f"Sinyal {sym} diabaikan — Global Stop.")
-                signal_queue.task_done()
-                continue
-            if state.stop_trading_until and \
-               datetime.now(timezone.utc) < state.stop_trading_until:
-                logger.warning(f"Sinyal {sym} diabaikan — Cooldown.")
-                signal_queue.task_done()
-                continue
-
             # Cek Max Open Positions
-            max_open = _cfg_get("max_open_positions", 3)
+            max_open = int(_cfg_get("max_open_positions") or 3)
             current_open = get_open_positions_count()
             if current_open >= max_open:
                 logger.warning(f"Sinyal {sym} diabaikan — Max open positions tercapai ({current_open}/{max_open}).")
                 signal_queue.task_done()
                 continue
+
+            # ── Check Correlation and Sector Limits ─────────────────────────
+            try:
+                from execution.correlation import check_portfolio_correlation
+                
+                # Fetch currently open positions depending on trading mode
+                if auto_trade_on:
+                    from execution.auto_trader import get_open_auto_trades
+                    active_positions = get_open_auto_trades()
+                else:
+                    from execution.paper_trader import get_open_positions
+                    active_positions = get_open_positions()
+                
+                # Default limit of 1 position per sector, correlation threshold 0.75
+                max_sector = int(_cfg_get("max_positions_per_sector") or 1)
+                corr_thresh = float(_cfg_get("correlation_threshold") or 0.75)
+                
+                corr_ok, corr_reason = await check_portfolio_correlation(
+                    sym, active_positions, _eval_analyzer.binance,
+                    max_sector_limit=max_sector, correlation_threshold=corr_thresh
+                )
+                
+                if not corr_ok:
+                    logger.warning(f"Sinyal {sym} diabaikan oleh Correlation/Sector Filter: {corr_reason}")
+                    if TELEGRAM_CHAT_ID:
+                        rej_msg = (
+                            f"🚫 <b>TRADE REJECTED (CORRELATION/SECTOR)</b> 🚫\n"
+                            f"Pair: {sym}\n"
+                            f"Alasan: {corr_reason}"
+                        )
+                        await app.bot.send_message(
+                            chat_id=TELEGRAM_CHAT_ID, text=rej_msg,
+                            parse_mode="HTML"
+                        )
+                    signal_queue.task_done()
+                    continue
+            except Exception as e:
+                logger.error(f"Error checking portfolio correlation: {e}", exc_info=True)
 
             # ── Siapkan data eksekusi ───────────────────────────────────────────
             direction = "BULLISH" if "LONG" in bias else "BEARISH"
@@ -332,12 +370,6 @@ async def execution_loop(app):
                 state.current_equity, entry, sl, sent_multiplier
             )
 
-            # Kirim laporan panjang ke Telegram (dari quick_scan)
-            if TELEGRAM_CHAT_ID:
-                await app.bot.send_message(
-                    chat_id=TELEGRAM_CHAT_ID, text=report
-                )
-
             # ── Eksekusi: cek mode auto trade ────────────────────────────────────
             auto_trade_on = _cfg_get("auto_trade_enabled")
 
@@ -345,7 +377,18 @@ async def execution_loop(app):
                 trade_dir = "LONG" if direction == "BULLISH" else "SHORT"
 
                 if auto_trade_on:
-                    # ── REAL ORDER ke Binance Futures ─────────────────────────
+                    # Sinyal auto-trade selalu ditangani OB monitor (bukan execution loop)
+                    # Execution loop hanya memastikan zona sudah terdaftar
+                    from execution.ob_monitor import get_watching_zones
+                    ob_zones    = get_watching_zones()
+                    active_zone = next((z for z in ob_zones if z["symbol"]==sym), None)
+                    if active_zone:
+                        logger.info(f"[AutoTrade] {sym} — zona OB aktif, OB Monitor akan handle entry.")
+                        signal_queue.task_done()
+                        continue
+                    else:
+                        logger.info(f"[AutoTrade] {sym} — tidak ada zona OB aktif, mengaktifkan jalur fallback eksekusi instan...")
+                    # ── REAL ORDER ke Binance Futures (fallback jika tidak ada OB zone) ──
                     logger.info(f"[AutoTrade] Mencoba eksekusi nyata: {sym} {trade_dir}")
                     result = open_auto_trade(sym, trade_dir, entry, sl, tp1, tp2)
 
@@ -412,17 +455,43 @@ async def execution_loop(app):
             logger.error(f"Error execution loop: {e}", exc_info=True)
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-# DAILY RESET
-# ══════════════════════════════════════════════════════════════════════════════
-async def daily_reset_loop():
+async def daily_reset_loop(app):
     from datetime import timedelta
+    from core.journal import get_daily_stats
+    from execution.portfolio import format_portfolio_heatmap
+    
     while True:
         now = datetime.now(timezone.utc)
         tomorrow = (now + timedelta(days=1)).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
         await asyncio.sleep((tomorrow - now).total_seconds())
+        
+        # --- PREPARE DAILY REPORT ---
+        try:
+            stats = get_daily_stats()
+            # Send daily report before reset
+            if TELEGRAM_CHAT_ID:
+                report_msg = (
+                    f"📅 *DAILY REPORT: {stats['date']}*\n\n"
+                    f"🔹 *Total Closed:* `{stats['total_closed']}` trades\n"
+                    f"🏆 *Win/Loss:* `{stats['wins']}` W / `{stats['losses']}` L\n"
+                    f"🎯 *Winrate:* `{stats['winrate_pct']}%`\n"
+                    f"💰 *Total PnL:* `{stats['total_pnl_pct']:+.2f}%`\n\n"
+                )
+                
+                # Add current portfolio heatmap
+                report_msg += format_portfolio_heatmap()
+                
+                await app.bot.send_message(
+                    chat_id=TELEGRAM_CHAT_ID,
+                    text=report_msg,
+                    parse_mode="Markdown"
+                )
+        except Exception as e:
+            logger.error(f"Failed to generate daily report: {e}")
+            
+        # --- EXECUTE RESET ---
         reset_daily_equity()
         purge_sentiment_cache()
         purge_defi_cache()
@@ -433,12 +502,32 @@ async def daily_reset_loop():
 # ══════════════════════════════════════════════════════════════════════════════
 # POST INIT / POST SHUTDOWN
 # ══════════════════════════════════════════════════════════════════════════════
+
+async def sync_loop():
+    """Sinkronisasi DB dengan posisi real Binance setiap 5 menit."""
+    while True:
+        try:
+            result = sync_auto_trades()
+            if result.get("closed", 0) > 0:
+                logger.info(f"[Sync] {result['closed']} trade(s) diclose otomatis dari Binance.")
+        except Exception as e:
+            logger.error(f"[Sync] Error: {e}")
+        await asyncio.sleep(60)  # setiap 5 menit
+
 async def post_init(app):
     """Jadwalkan background tasks setelah bot siap."""
     await bot.post_init(app)                  # daftarkan command bot
     app.create_task(scanner_loop(app))
     app.create_task(execution_loop(app))
-    app.create_task(daily_reset_loop())
+    app.create_task(daily_reset_loop(app))
+    app.create_task(health_check_loop(app))
+    try:
+        from execution.ob_monitor import ob_monitor_loop
+        app.create_task(ob_monitor_loop(app))
+        logger.info("✅ OB Monitor loop started")
+    except Exception as _e:
+        logger.warning(f"OB Monitor start error: {_e}")
+    app.create_task(sync_loop())
 
     from core.settings import get as _cfg_get
     at_on  = _cfg_get("auto_trade_enabled")

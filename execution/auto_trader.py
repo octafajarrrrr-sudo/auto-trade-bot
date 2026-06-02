@@ -77,6 +77,25 @@ def init_db():
 
 init_db()
 
+def _migrate_db():
+    """Tambah kolom baru tanpa merusak data lama."""
+    new_cols = [
+        ("trail_phase",   "INTEGER DEFAULT 0"),
+        ("extreme_price", "REAL    DEFAULT 0"),
+        ("initial_sl",    "REAL    DEFAULT 0"),
+    ]
+    with _conn() as c:
+        for col, defn in new_cols:
+            try:
+                c.execute(f"ALTER TABLE auto_trades ADD COLUMN {col} {defn}")
+                logger.info(f"[AutoTrade] DB migrated: tambah kolom {col}")
+            except Exception:
+                pass  # Kolom sudah ada
+
+_migrate_db()
+
+
+
 # ── CCXT Exchange ─────────────────────────────────────────────────────────────
 def _get_exchange() -> ccxt.binanceusdm:
     """Buat instance ccxt Binance USDT-M Futures."""
@@ -167,11 +186,17 @@ def open_auto_trade(
             f"Leverage: {leverage}x | Notional: ${position_usd:.2f}"
         )
 
-        # ── 2. Set leverage ───────────────────────────────────────────────────
+        # ── 2. Set leverage + margin mode ────────────────────────────────────
         try:
             ex.set_leverage(leverage, sym_futures)
         except Exception as e:
             logger.warning(f"Set leverage gagal (mungkin sudah sama): {e}")
+        try:
+            margin_mode_val = (cfg_get("margin_mode") or "cross").upper()
+            ex.set_margin_mode(margin_mode_val, sym_futures)
+            logger.info(f"[AutoTrade] Margin mode → {margin_mode_val}")
+        except Exception as e:
+            logger.warning(f"Set margin mode gagal (mungkin sudah sama): {e}")
 
         # ── 3. Ambil market info (lot size, tick size) ────────────────────────
         market   = ex.markets.get(sym_futures, {})
@@ -283,7 +308,19 @@ def open_auto_trade(
                 except Exception as e:
                     logger.error(f"[AutoTrade] TP2 partial ORDER GAGAL: {e}")
 
-        else:  # NONE — tidak ada TP order, exit manual
+        elif tp_partial in ("FULL_TP1", "FULL_TP2"):
+            # Full: 100% quantity di satu level TP
+            tp_price = tp1_rounded if tp_partial == "FULL_TP1" else tp2_rounded
+            try:
+                o = ex.create_order(sym_futures, "limit", tp_side, quantity, tp_price,
+                                    params={"reduceOnly": True})
+                oid = str(o.get("id", ""))
+                if tp_partial == "FULL_TP1": tp1_order_id = oid
+                else: tp2_order_id = oid
+                logger.info(f"[AutoTrade] {tp_partial} order #{oid} qty={quantity} @ {tp_price}")
+            except Exception as e:
+                logger.error(f"[AutoTrade] {tp_partial} ORDER GAGAL: {e}")
+        else:  # NONE
             logger.info("[AutoTrade] tp_partial=NONE → tidak ada TP order dipasang")
 
         # ── 7. Simpan ke DB ───────────────────────────────────────────────────
@@ -293,13 +330,13 @@ def open_auto_trade(
                 (symbol, direction, entry_price, sl_price, tp1_price, tp2_price,
                  margin_usd, leverage, quantity, position_usd, tp_partial,
                  entry_order_id, sl_order_id, tp1_order_id, tp2_order_id,
-                 status, opened_at, notes)
-                VALUES (?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?, 'OPEN', ?, ?)
+                 status, opened_at, notes, initial_sl, trail_phase)
+                VALUES (?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?, 'OPEN', ?, ?, ?, ?)
             """, (
                 symbol, direction, filled_price, sl_price, tp1_price, tp2_price,
                 margin_usd, leverage, quantity, position_usd, tp_partial,
                 entry_order_id, sl_order_id, tp1_order_id, tp2_order_id,
-                datetime.now(timezone.utc).isoformat(), notes
+                datetime.now(timezone.utc).isoformat(), notes, sl_price, 0
             ))
             trade_id = cur.lastrowid
 
@@ -334,50 +371,183 @@ def open_auto_trade(
 # ── Sync / Evaluasi Auto Trades ───────────────────────────────────────────────
 def sync_auto_trades() -> dict:
     """
-    Sinkronisasi status auto trade OPEN dengan Binance:
-    1. Ambil trade OPEN dari DB
-    2. Cek ukuran posisi di Binance
-    3. Jika ukuran == 0 (sudah closed via TP/SL):
-       - Hitung real PnL
-       - Cancel sisa order TP/SL yang gantung
-       - Update DB status = CLOSED_AUTO
+    Sinkronisasi + Smart SL update untuk semua OPEN trade:
+    1. Fetch posisi dari Binance
+    2. Jika posisi tertutup → hitung PnL, catat alasan SL/TP, SL cooldown
+    3. Jika posisi masih open → update Smart SL trailing
     """
+    import math
+    from execution.smart_sl import calc_smart_sl, update_extreme_price, detect_pullback, get_atr
+
     with _conn() as c:
-        rows = c.execute("SELECT * FROM auto_trades WHERE status='OPEN'").fetchall()
+        cur  = c.execute("SELECT * FROM auto_trades WHERE status='OPEN'")
+        rows = cur.fetchall()
         if not rows:
             return {"synced": 0, "closed": 0}
-        cols = [d[0] for d in c.description]
+        cols = [d[0] for d in cur.description]
         open_trades = [dict(zip(cols, r)) for r in rows]
 
     try:
         ex = _get_exchange()
         ex.load_markets()
+        all_positions = ex.fetch_positions()
+        pos_map = {}
+        for p in all_positions:
+            sym = p.get("symbol", "")
+            amt = abs(float(p.get("info", {}).get("positionAmt", p.get("contracts", 0)) or 0))
+            pos_map[sym] = amt
+
+        # Ambil daftar seluruh order yang aktif di bursa secara global untuk deteksi individual
+        open_orders = ex.fetch_open_orders()
+        open_order_ids = {str(o.get("id")) for o in open_orders}
     except Exception as e:
-        logger.error(f"[AutoTrade Sync] Gagal koneksi exchange: {e}")
+        logger.error(f"[Sync] Gagal koneksi exchange: {e}")
         return {"synced": 0, "closed": 0}
 
     closed_count = 0
     for t in open_trades:
         sym_futures = _symbol_futures(t["symbol"])
         try:
-            # fetch position
-            pos = ex.fetch_position(sym_futures)
-            pos_amt = float(pos.get("info", {}).get("positionAmt", 0))
+            pos_amt = pos_map.get(sym_futures, 0)
+
+            # ── Cek status penutupan trade secara spesifik ────────────────────
+            is_closed = False
+            exit_reason = None
 
             if pos_amt == 0:
-                # Posisi sudah tertutup
+                is_closed = True
+                exit_reason = "SL"  # Default fallback jika pos_amt = 0
+            else:
+                sl_id = t.get("sl_order_id")
+                tp1_id = t.get("tp1_order_id")
+                tp2_id = t.get("tp2_order_id")
+                tp_partial = str(t.get("tp_partial") or "NONE").upper()
+
+                # 1. Cek apakah SL order telah dieksekusi (tidak ada di open_order_ids)
+                if sl_id and str(sl_id) != "FAILED" and str(sl_id) not in open_order_ids:
+                    try:
+                        order_info = ex.fetch_order(sl_id, sym_futures)
+                        if order_info.get("status") in ("closed", "filled"):
+                            is_closed = True
+                            exit_reason = "SL"
+                    except Exception as e:
+                        logger.warning(f"[Sync] Gagal fetch SL order {sl_id}: {e}")
+
+                # 2. Cek apakah TP orders telah dieksekusi
+                if not is_closed:
+                    if tp_partial in ("FULL_TP1", "TP1") and tp1_id and str(tp1_id) not in open_order_ids:
+                        try:
+                            order_info = ex.fetch_order(tp1_id, sym_futures)
+                            if order_info.get("status") in ("closed", "filled"):
+                                if tp_partial == "FULL_TP1":
+                                    is_closed = True
+                                    exit_reason = "TP"
+                                elif tp_partial == "TP1":
+                                    # Break-Even Auto Move!
+                                    # Cek jika trail_phase < 1 (belum dipindah ke break-even)
+                                    current_phase = int(t.get("trail_phase") or 0)
+                                    if current_phase < 1:
+                                        logger.info(f"[AutoTrade] TP1 filled for #{t['id']} {t['symbol']}. Moving SL to break-even.")
+                                        
+                                        # 1. Cancel old SL order
+                                        old_sl_id = t.get("sl_order_id")
+                                        if old_sl_id and str(old_sl_id) != "FAILED":
+                                            try:
+                                                ex.cancel_order(old_sl_id, sym_futures)
+                                                logger.info(f"[AutoTrade] Cancelled old SL {old_sl_id}")
+                                            except Exception as ce:
+                                                logger.warning(f"[AutoTrade] Gagal batalkan SL lama {old_sl_id}: {ce}")
+                                        
+                                        # 2. Hitung harga Break-Even (entry_price) dan rounded
+                                        market = ex.markets.get(sym_futures, {})
+                                        tick = float(market.get("precision", {}).get("price", 0.0001))
+                                        dec = max(0, -int(math.floor(math.log10(tick)))) if tick > 0 else 4
+                                        entry_rounded = round(round(float(t["entry_price"]) / tick) * tick, dec)
+                                        
+                                        # Hitung remaining quantity (50% dari original)
+                                        amount_step = float(market.get("limits", {}).get("amount", {}).get("min", 0.001))
+                                        qty_tp1 = _round_qty(float(t["quantity"]) * 0.5, amount_step)
+                                        remaining_qty = _round_qty(float(t["quantity"]) - qty_tp1, amount_step)
+                                        
+                                        # Pasang order Stop Loss baru di entry price
+                                        sl_side = "sell" if t["direction"] == "LONG" else "buy"
+                                        try:
+                                            new_sl_order = ex.create_order(
+                                                symbol=sym_futures,
+                                                type="stop_market",
+                                                side=sl_side,
+                                                amount=remaining_qty,
+                                                params={"stopPrice": entry_rounded, "reduceOnly": True}
+                                            )
+                                            new_sl_id = str(new_sl_order.get("id", ""))
+                                            
+                                            # Update DB
+                                            with _conn() as conn:
+                                                conn.execute("""
+                                                    UPDATE auto_trades SET
+                                                    sl_price=?, sl_order_id=?, trail_phase=1
+                                                    WHERE id=?
+                                                """, (entry_rounded, new_sl_id, t["id"]))
+                                            
+                                            # Update local variables for sync iteration
+                                            t["sl_price"] = entry_rounded
+                                            t["sl_order_id"] = new_sl_id
+                                            t["trail_phase"] = 1
+                                            
+                                            # Kirim notifikasi Telegram
+                                            notify_msg = (
+                                                f"📈 <b>BREAK-EVEN ACTIVATED (REAL)</b> 📈\n"
+                                                f"Pair      : <code>{t['symbol']}</code>\n"
+                                                f"Reason    : TP1 Hit (${float(t['tp1_price']):.5f})\n"
+                                                f"SL Moved  : ${entry_rounded:.5f} (Entry)"
+                                            )
+                                            
+                                            from core.config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+                                            if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+                                                import requests
+                                                try:
+                                                    requests.post(
+                                                        f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+                                                        json={
+                                                            "chat_id": TELEGRAM_CHAT_ID,
+                                                            "text": notify_msg,
+                                                            "parse_mode": "HTML"
+                                                        },
+                                                        timeout=5
+                                                    )
+                                                except Exception as tg_err:
+                                                    logger.warning(f"Telegram notify break-even failed: {tg_err}")
+                                                    
+                                        except Exception as se:
+                                            logger.error(f"[AutoTrade] Gagal menempatkan SL Break-Even baru: {se}")
+                        except Exception as e:
+                            logger.warning(f"[Sync] Gagal fetch TP1 order {tp1_id}: {e}")
+
+                    if tp_partial in ("FULL_TP2", "TP1") and tp2_id and str(tp2_id) not in open_order_ids:
+                        try:
+                            order_info = ex.fetch_order(tp2_id, sym_futures)
+                            if order_info.get("status") in ("closed", "filled"):
+                                is_closed = True
+                                exit_reason = "TP"
+                        except Exception as e:
+                            logger.warning(f"[Sync] Gagal fetch TP2 order {tp2_id}: {e}")
+
+            # ── Proses jika posisi atau trade spesifik ini terdeteksi tutup ───
+            if is_closed:
+                # Cancel order SL/TP lain milik trade ini yang masih aktif di bursa
                 for oid_key in ("sl_order_id", "tp1_order_id", "tp2_order_id"):
                     oid = t.get(oid_key)
-                    if oid:
+                    if oid and str(oid) != "FAILED" and str(oid) in open_order_ids:
                         try:
                             ex.cancel_order(oid, sym_futures)
-                            logger.info(f"[AutoTrade Sync] Cancelled orphan order {oid}")
-                        except Exception:
-                            pass
+                            logger.info(f"[Sync] Cancelled remaining order {oid} for closed trade #{t['id']}")
+                        except Exception as e:
+                            logger.warning(f"[Sync] Gagal membatalkan order sisa {oid}: {e}")
+
+                real_pnl = 0.0; real_exit = float(t["entry_price"])
+                if not exit_reason:
+                    exit_reason = "SL"
                 
-                # Fetch trades untuk PnL
-                real_pnl = 0.0
-                real_exit = float(t["entry_price"])
                 try:
                     since_ms = None
                     if t.get("opened_at"):
@@ -386,41 +556,157 @@ def sync_auto_trades() -> dict:
                             since_ms = int(dt.timestamp() * 1000)
                         except Exception:
                             pass
-                    
-                    my_trades = ex.fetch_my_trades(sym_futures, since=since_ms)
-                    close_orders = [t.get("sl_order_id"), t.get("tp1_order_id"), t.get("tp2_order_id")]
-                    close_orders = [o for o in close_orders if o]
-                    
-                    exit_trades = [mtr for mtr in my_trades if mtr.get("order") in close_orders]
+                    my_trades  = ex.fetch_my_trades(sym_futures, since=since_ms)
+                    close_oids = {str(o) for o in [t.get("sl_order_id"), t.get("tp1_order_id"), t.get("tp2_order_id")] if o}
+                    tp_oids    = {str(o) for o in [t.get("tp1_order_id"), t.get("tp2_order_id")] if o}
+                    exit_trades = [m for m in my_trades if str(m.get("order")) in close_oids]
                     if exit_trades:
-                        real_pnl = sum(float(mtr.get("info", {}).get("realizedPnl", 0)) for mtr in exit_trades)
-                        total_qty = sum(mtr.get("amount", 0) for mtr in exit_trades)
-                        if total_qty > 0:
-                            real_exit = sum(mtr.get("amount", 0) * float(mtr.get("price", 0)) for mtr in exit_trades) / total_qty
-                        else:
-                            real_exit = float(exit_trades[-1].get("price", 0))
+                        real_pnl   = sum(float(m.get("info", {}).get("realizedPnl", 0)) for m in exit_trades)
+                        total_qty  = sum(m.get("amount", 0) for m in exit_trades)
+                        real_exit  = (sum(m.get("amount", 0) * float(m.get("price", 0)) for m in exit_trades) / total_qty
+                                      if total_qty > 0 else float(exit_trades[-1].get("price", 0)))
+                        filled_oids = {str(m.get("order")) for m in exit_trades}
+                        exit_reason = "TP" if filled_oids & tp_oids else "SL"
                 except Exception as e:
-                    logger.warning(f"[AutoTrade Sync] PnL calc failed for {t['id']}: {e}")
+                    logger.warning(f"[Sync] PnL calc gagal #{t['id']}: {e}")
 
-                margin = float(t["margin_usd"])
+                margin  = float(t["margin_usd"])
                 pnl_pct = (real_pnl / margin * 100) if margin else 0
-
                 with _conn() as c:
-                    c.execute("""
-                        UPDATE auto_trades SET
+                    c.execute("""UPDATE auto_trades SET
                         status='CLOSED_AUTO', exit_price=?, pnl_usd=?, pnl_pct=?,
-                        exit_reason='Hit SL/TP', closed_at=?
-                        WHERE id=?
-                    """, (
-                        real_exit, round(real_pnl, 4), round(pnl_pct, 2),
-                        datetime.now(timezone.utc).isoformat(), t["id"]
-                    ))
-                
-                logger.info(f"[AutoTrade Sync] Trade #{t['id']} ({t['symbol']}) CLOSED via SL/TP. PnL: ${real_pnl:.2f}")
+                        exit_reason=?, closed_at=? WHERE id=?""",
+                        (real_exit, round(real_pnl, 4), round(pnl_pct, 2),
+                         exit_reason, datetime.now(timezone.utc).isoformat(), t["id"]))
+
+                if exit_reason == "SL":
+                    try:
+                        from execution.ob_monitor import set_sl_cooldown
+                        set_sl_cooldown(t["symbol"])
+                    except Exception:
+                        pass
+
+                icon = "✅" if real_pnl >= 0 else "❌"
+                logger.info(f"[Sync] {icon} #{t['id']} {t['symbol']} CLOSED ({exit_reason}) PnL:${real_pnl:.2f} ({pnl_pct:.1f}%)")
                 closed_count += 1
+
+
+            # ── Posisi masih open ────────────────────────────────────────────
+            else:
+                try:
+                    from core.settings import get as _s
+                    max_hours = float(_s("max_holding_hours") or 48)
+                    if max_hours > 0 and t.get("opened_at"):
+                        from datetime import timezone as _tz
+                        opened_dt = datetime.fromisoformat(t["opened_at"])
+                        elapsed = (datetime.now(timezone.utc) - opened_dt).total_seconds() / 3600
+                        if elapsed >= max_hours:
+                            logger.info(f"[Sync] MAXHOLD {t['symbol']} {elapsed:.1f}h >= {max_hours}h")
+                            for ok in ("sl_order_id","tp1_order_id","tp2_order_id"):
+                                oid = t.get(ok)
+                                if oid and str(oid) != "FAILED":
+                                    try: ex.cancel_order(oid, sym_futures)
+                                    except Exception: pass
+                            cs = "sell" if t["direction"]=="LONG" else "buy"
+                            co = ex.create_order(sym_futures,"market",cs,float(t["quantity"]),params={"reduceOnly":True})
+                            rx = float(co.get("average") or co.get("price") or 0)
+                            ep = float(t["entry_price"]); qty = float(t["quantity"]); mg = float(t["margin_usd"])
+                            pnl = ((rx-ep)*qty if t["direction"]=="LONG" else (ep-rx)*qty)
+                            pp  = (pnl/mg*100) if mg else 0
+                            with _conn() as cn:
+                                cn.execute("UPDATE auto_trades SET status=?,exit_price=?,pnl_usd=?,pnl_pct=?,exit_reason=?,closed_at=? WHERE id=?",
+                                    ("CLOSED_AUTO",rx,round(pnl,4),round(pp,2),"MAX_HOLDING_TIME",datetime.now(timezone.utc).isoformat(),t["id"]))
+                            
+                            # Kirim notifikasi Telegram
+                            icon = "⏳" if pnl >= 0 else "🚨"
+                            notify_msg = (
+                                f"{icon} <b>REAL TRADE CLOSED (MAX HOLD)</b> {icon}\n"
+                                f"Pair      : <code>{t['symbol']}</code>\n"
+                                f"Elapsed   : {elapsed:.1f} hours\n"
+                                f"Limit     : {max_hours:.1f} hours\n"
+                                f"Exit Price: ${rx:.5f}\n"
+                                f"PnL       : <b>${pnl:.2f} ({pp:.2f}%)</b>"
+                            )
+                            from core.config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+                            if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+                                import requests
+                                try:
+                                    requests.post(
+                                        f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+                                        json={
+                                            "chat_id": TELEGRAM_CHAT_ID,
+                                            "text": notify_msg,
+                                            "parse_mode": "HTML"
+                                        },
+                                        timeout=5
+                                    )
+                                except Exception as tg_err:
+                                    logger.warning(f"Telegram notify max hold failed: {tg_err}")
+                                    
+                            logger.info(f"[Sync] #{t['id']} {t['symbol']} MAX_HOLD PnL:${pnl:.2f}")
+                            closed_count += 1
+                            continue
+                except Exception as e:
+                    logger.debug(f"[Sync] maxhold err: {e}")
+                # ── Update Smart SL ───────────────────────────────────────────
+                try:
+                    ticker        = ex.fetch_ticker(sym_futures)
+                    current_price = float(ticker.get("last", 0))
+                    if current_price <= 0:
+                        continue
+
+                    atr           = get_atr(ex, sym_futures, "15m", 14)
+                    ohlcv         = ex.fetch_ohlcv(sym_futures, "15m", limit=20)
+                    direction     = t["direction"]
+                    current_sl    = float(t["sl_price"])
+                    initial_sl    = float(t.get("initial_sl") or t["sl_price"])
+                    trail_phase   = int(t.get("trail_phase") or 0)
+                    extreme_price = float(t.get("extreme_price") or t.get("entry_price") or current_price)
+
+                    extreme_price = update_extreme_price(direction, extreme_price, current_price)
+                    pb_info       = detect_pullback(ohlcv, direction, extreme_price, current_price, atr)
+                    result        = calc_smart_sl(direction, float(t["entry_price"]),
+                                                  current_price, current_sl, trail_phase,
+                                                  extreme_price, atr, initial_sl, pb_info)
+                    new_sl    = result["new_sl"]
+                    new_phase = result["new_phase"]
+
+                    if new_sl != current_sl and new_sl > 0:
+                        old_sl_id = t.get("sl_order_id")
+                        if old_sl_id and str(old_sl_id) != "FAILED":
+                            try:
+                                ex.cancel_order(old_sl_id, sym_futures)
+                            except Exception:
+                                pass
+
+                        sl_side  = "sell" if direction == "LONG" else "buy"
+                        market   = ex.markets.get(sym_futures, {})
+                        tick     = float(market.get("precision", {}).get("price", 0.0001))
+                        dec      = max(0, -int(math.floor(math.log10(tick)))) if tick > 0 else 4
+                        sl_round = round(round(new_sl / tick) * tick, dec)
+
+                        new_sl_order = ex.create_order(sym_futures, "stop_market", sl_side,
+                            float(t["quantity"]),
+                            params={"stopPrice": sl_round, "reduceOnly": True})
+                        new_sl_id = str(new_sl_order.get("id", ""))
+                        with _conn() as c:
+                            c.execute("""UPDATE auto_trades SET
+                                sl_price=?, sl_order_id=?, trail_phase=?, extreme_price=?
+                                WHERE id=?""",
+                                (new_sl, new_sl_id, new_phase, extreme_price, t["id"]))
+                        logger.info(f"[Sync] 📈 SmartSL {t['symbol']}: {current_sl:.5f}→{new_sl:.5f} "
+                                    f"p:{trail_phase}→{new_phase} | {result['reason']}")
+                    else:
+                        if new_phase != trail_phase or abs(extreme_price - float(t.get("extreme_price") or 0)) > 0.0001:
+                            with _conn() as c:
+                                c.execute("UPDATE auto_trades SET trail_phase=?, extreme_price=? WHERE id=?",
+                                          (new_phase, extreme_price, t["id"]))
+                except Exception as e:
+                    logger.debug(f"[Sync] SmartSL skip {t['symbol']}: {e}")
+
         except Exception as e:
-            logger.error(f"[AutoTrade Sync] Gagal sync {t['symbol']}: {e}")
-            
+            logger.error(f"[Sync] Error {t['symbol']}: {e}")
+
     return {"synced": len(open_trades), "closed": closed_count}
 
 
@@ -508,21 +794,18 @@ def close_auto_trade_manual(trade_id: int, exit_price: float) -> dict:
 
 # ── Read API ──────────────────────────────────────────────────────────────────
 def get_open_auto_trades() -> list[dict]:
-    with _conn() as c:
-        rows = c.execute(
-            "SELECT * FROM auto_trades WHERE status='OPEN' ORDER BY id DESC"
-        ).fetchall()
-        cols = [d[0] for d in c.description]
-    return [dict(zip(cols, r)) for r in rows]
+    with _conn() as conn:
+        cur  = conn.execute("SELECT * FROM auto_trades WHERE status='OPEN' ORDER BY id DESC")
+        rows = cur.fetchall()
+        cols = [d[0] for d in cur.description]
+        return [dict(zip(cols, r)) for r in rows]
 
 def get_closed_auto_trades(limit: int = 100) -> list[dict]:
-    with _conn() as c:
-        rows = c.execute(
-            "SELECT * FROM auto_trades WHERE status!='OPEN' ORDER BY id DESC LIMIT ?",
-            (limit,)
-        ).fetchall()
-        cols = [d[0] for d in c.description]
-    return [dict(zip(cols, r)) for r in rows]
+    with _conn() as conn:
+        cur  = conn.execute("SELECT * FROM auto_trades WHERE status!='OPEN' ORDER BY id DESC LIMIT ?", (limit,))
+        rows = cur.fetchall()
+        cols = [d[0] for d in cur.description]
+        return [dict(zip(cols, r)) for r in rows]
 
 def get_auto_trade_stats() -> dict:
     with _conn() as c:

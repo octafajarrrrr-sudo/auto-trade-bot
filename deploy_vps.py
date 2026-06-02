@@ -43,7 +43,7 @@ def deploy():
             local_dir = os.getcwd()
             # List of specific files to transfer instead of whole directory (safer, faster)
             files_to_transfer = [
-                "main.py", "dashboard.py", "requirements.txt", ".env", "deploy.sh"
+                "main.py", "bot.py", "backtest.py", "dashboard.py", "requirements.txt", ".env", "deploy.sh"
             ]
             folders_to_transfer = [
                 "core", "analysis", "data", "execution"

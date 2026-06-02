@@ -11,13 +11,19 @@ from telegram.ext import (ApplicationBuilder, ContextTypes,
 from analysis.analyzer import CryptoBiasAnalyzer, MAX_SCORE
 from core.config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 from core.settings import load as cfg_load, set_val, summary as cfg_summary, reset as cfg_reset, get as cfg_get
-from tests.backtest import run_backtest, format_backtest_report
+from backtest import run_backtest, format_backtest_report
 from execution.paper_trader import get_open_positions, get_paper_stats, close_position_manual, open_position
 from core.journal import get_full_stats
 from execution.auto_trader import (
     get_futures_balance, get_open_auto_trades, get_auto_trade_stats,
     close_auto_trade_manual
 )
+from execution.portfolio import format_portfolio_heatmap
+try:
+    from execution.ob_monitor import get_watching_zones, get_ob_summary
+    OB_MONITOR_ENABLED = True
+except Exception:
+    OB_MONITOR_ENABLED = False
 
 logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -42,6 +48,7 @@ async def send_long(bot, chat_id, text, parse_mode="Markdown"):
         if len(text) > 4000: await asyncio.sleep(0.4)
 
 async def edit_or_new(q, text, kb=None, pm="Markdown"):
+    if kb and not isinstance(kb[0], list): kb = [kb]
     markup = InlineKeyboardMarkup(kb) if kb else None
     try:
         await q.edit_message_text(text, reply_markup=markup, parse_mode=pm)
@@ -56,33 +63,29 @@ def back(dest): return [InlineKeyboardButton("« Kembali", callback_data=dest)]
 
 def kb_main():
     return [
-        [InlineKeyboardButton("📊 Analisa",       callback_data="m:analyze"),
-         InlineKeyboardButton("🔍 Scan Market",   callback_data="m:scan")],
-        [InlineKeyboardButton("📝 Paper Trade",   callback_data="m:paper"),
-         InlineKeyboardButton("🔬 Backtest",      callback_data="m:backtest")],
-        [InlineKeyboardButton("⚙️ Settings",      callback_data="m:settings"),
-         InlineKeyboardButton("📈 Statistik",     callback_data="m:stats")],
-        [InlineKeyboardButton("🟢 Status Bot",    callback_data="a:status")],
+        [InlineKeyboardButton("📊 Analisa",        callback_data="m:analyze")],
+        [InlineKeyboardButton("⚡ Auto Trade",      callback_data="at:menu"),
+         InlineKeyboardButton("📈 Statistik",      callback_data="m:stats")],
+        [InlineKeyboardButton("🔬 Backtest",       callback_data="m:backtest"),
+         InlineKeyboardButton("🟢 Status Bot",     callback_data="a:status")],
+        [InlineKeyboardButton("⚙️ Settings",       callback_data="m:settings")],
     ]
 
 def kb_analyze():
     return [
         [InlineKeyboardButton("🔎 Analisa 1 Koin",      callback_data="a:analyze_ask")],
-        [InlineKeyboardButton("🚀 Scan → Top N Sinyal", callback_data="a:scan")],
-        [InlineKeyboardButton("📋 Scan → Semua Sinyal", callback_data="a:scanall")],
+        [InlineKeyboardButton("🚀 Top N Sinyal",  callback_data="a:scan"),
+         InlineKeyboardButton("📋 Semua Sinyal", callback_data="a:scanall")],
         back("m:main"),
     ]
 
 def kb_scan():
     cfg = cfg_load()
     return [
-        [InlineKeyboardButton(f"🚀 Scan Sekarang (Top {cfg['top_n_signals']})",
-                              callback_data="a:scan")],
-        [InlineKeyboardButton("📋 Scan Semua",   callback_data="a:scanall")],
-        [InlineKeyboardButton(f"💰 Min MCap: ${cfg['min_mcap_usd']/1e6:.0f}M",
-                              callback_data="s:mcap")],
-        [InlineKeyboardButton(f"🎯 Min Score: {cfg['min_score']}/{MAX_SCORE}",
-                              callback_data="s:score")],
+        [InlineKeyboardButton(f"🚀 Top {cfg['top_n_signals']} Sinyal", callback_data="a:scan"),
+         InlineKeyboardButton("📋 Semua Sinyal",                        callback_data="a:scanall")],
+        [InlineKeyboardButton(f"💰 MCap ≥${cfg['min_mcap_usd']/1e6:.0f}M", callback_data="s:mcap"),
+         InlineKeyboardButton(f"🎯 Score ≥{cfg['min_score']}",              callback_data="s:score")],
         back("m:main"),
     ]
 
@@ -90,8 +93,8 @@ def kb_paper():
     return [
         [InlineKeyboardButton("👁 Open Trades",    callback_data="a:paper_list")],
         [InlineKeyboardButton("📊 Statistik",      callback_data="a:paper_stats")],
-        [InlineKeyboardButton("✏️ Input Koin Manual", callback_data="a:paper_manual_ask")],
-        [InlineKeyboardButton("❌ Tutup Trade",    callback_data="a:paper_close_ask")],
+        [InlineKeyboardButton("✏️ Input Manual",  callback_data="a:paper_manual_ask"),
+         InlineKeyboardButton("❌ Tutup Trade",   callback_data="a:paper_close_ask")],
         back("m:main"),
     ]
 
@@ -122,9 +125,8 @@ def kb_settings():
                               callback_data="s:interval")],
         [InlineKeyboardButton(f"🔢 Max Posisi: {cfg.get('max_open_positions', 3)}",
                               callback_data="s:max_open")],
-        [InlineKeyboardButton("✏️ Input Bebas",   callback_data="s:free")],
-        [InlineKeyboardButton("↩️ Reset Default", callback_data="a:resetset")],
-        [InlineKeyboardButton("⚡ Auto Trade",     callback_data="at:menu")],
+        [InlineKeyboardButton("✏️ Input Bebas",   callback_data="s:free"),
+         InlineKeyboardButton("↩️ Reset Default", callback_data="a:resetset")],
         back("m:main"),
     ]
 
@@ -136,7 +138,7 @@ def kb_mode():
                               callback_data="sv:mode:intraday")],
         [InlineKeyboardButton(f"📈 Swing (1D/4H/1H){tick('swing')}",
                               callback_data="sv:mode:swing")],
-        back("m:settings"),
+        back("m:main"),
     ]
 
 def kb_tf():
@@ -225,13 +227,13 @@ def kb_interval():
 def kb_free_settings():
     """Pilih parameter mana yang mau diinput bebas."""
     return [
-        [InlineKeyboardButton("💰 Min MCap (juta USD)",   callback_data="fi:mcap")],
-        [InlineKeyboardButton(f"🎯 Min Score (1-{MAX_SCORE})", callback_data="fi:score")],
-        [InlineKeyboardButton(f"📊 Mod Score (1-{MAX_SCORE})", callback_data="fi:mod_score")],
-        [InlineKeyboardButton("📤 Top N sinyal",          callback_data="fi:topn")],
-        [InlineKeyboardButton("⏰ Interval scan (jam)",   callback_data="fi:interval")],
-        [InlineKeyboardButton("🔢 Max posisi terbuka",    callback_data="fi:max_open")],
-        [InlineKeyboardButton("⏱ Timeframe (bias str entry)", callback_data="fi:tf")],
+        [InlineKeyboardButton("💰 Min MCap (juta USD)",        callback_data="fi:mcap"),
+         InlineKeyboardButton(f"🎯 Min Score (1-{MAX_SCORE})", callback_data="fi:score")],
+        [InlineKeyboardButton(f"📊 Mod Score (1-{MAX_SCORE})", callback_data="fi:mod_score"),
+         InlineKeyboardButton("📤 Top N sinyal",               callback_data="fi:topn")],
+        [InlineKeyboardButton("⏰ Interval (jam)",              callback_data="fi:interval"),
+         InlineKeyboardButton("🔢 Max posisi",                  callback_data="fi:max_open")],
+        [InlineKeyboardButton("⏱ Timeframe (bias/str/entry)",  callback_data="fi:tf")],
         back("m:settings"),
     ]
 
@@ -243,20 +245,21 @@ def kb_autotrade():
     lev     = cfg.get("leverage", 5)
     tp_p    = cfg.get("tp_partial", "TP1")
     margin_disp = f"{m_val}%" if m_type == "percentage" else f"${m_val} USD"
-    toggle_icon = "🟢 ON — Klik untuk OFF" if at_on else "🔴 OFF — Klik untuk ON"
+    toggle_lbl = "🟢 ON  → Matikan" if at_on else "🔴 OFF → Aktifkan"
     return [
-        [InlineKeyboardButton(f"⚡ Auto Trade: {toggle_icon}", callback_data="at:toggle")],
-        [InlineKeyboardButton(
-            f"💵 Margin: {margin_disp} ({'%' if m_type=='percentage' else 'USD'}) — Ganti Tipe",
-            callback_data="at:margin_type"
-        )],
-        [InlineKeyboardButton(f"✏️ Set Nilai Margin ({margin_disp})", callback_data="at:margin_value")],
-        [InlineKeyboardButton(f"⚙️ Leverage: {lev}x", callback_data="at:leverage")],
-        [InlineKeyboardButton(f"🎯 TP Partial: {tp_p}", callback_data="at:tp_partial")],
-        [InlineKeyboardButton("💰 Cek Saldo Futures", callback_data="at:balance")],
+        [InlineKeyboardButton(f"⚡ Auto Trade: {toggle_lbl}",              callback_data="at:toggle")],
+        [InlineKeyboardButton(f"💵 Margin: {margin_disp}",                 callback_data="at:margin_value"),
+         InlineKeyboardButton("📊 Tipe Margin",                             callback_data="at:margin_type")],
+        [InlineKeyboardButton(f"⚙️ Leverage: {lev}x",                      callback_data="at:leverage"),
+         InlineKeyboardButton(f"🎯 TP: {cfg.get('tp_partial','TP1')}",      callback_data="at:tp_partial")],
+        [InlineKeyboardButton(f"🔀 Margin Mode: {cfg.get('margin_mode','cross').upper()}", callback_data="at:margin_mode"),
+         InlineKeyboardButton("📊 OB Watchlist",                            callback_data="at:watchlist")],
+        [InlineKeyboardButton("💰 Cek Saldo",                               callback_data="at:balance"),
+         InlineKeyboardButton("📋 Live Posisi",                             callback_data="at:positions")],
+        [InlineKeyboardButton("🗺 Portfolio Heat Map",                       callback_data="at:portfolio"),
+         InlineKeyboardButton(f"⏰ Max Hold: {cfg.get('max_holding_hours',48)}j", callback_data="at:max_hold")],
         back("m:settings"),
     ]
-
 def kb_leverage():
     cfg = cfg_load()
     cur = int(cfg.get("leverage", 5))
@@ -281,11 +284,15 @@ def kb_leverage():
 def kb_tp_partial():
     cfg = cfg_load()
     cur = cfg.get("tp_partial", "TP1")
-    mk  = lambda v: f"{'✓ ' if cur==v else ''}{v}"
+    def mk(v, label): return ("✓ " if cur==v else "") + label
     return [
-        [InlineKeyboardButton(mk("TP1"),  callback_data="sv:tp_partial:TP1")],
-        [InlineKeyboardButton(mk("TP2"),  callback_data="sv:tp_partial:TP2")],
-        [InlineKeyboardButton(mk("NONE"), callback_data="sv:tp_partial:NONE")],
+        [InlineKeyboardButton("── 📊 Partial TP ──", callback_data="noop")],
+        [InlineKeyboardButton(mk("TP1", "50%@TP1 + 50%@TP2"), callback_data="sv:tp_partial:TP1")],
+        [InlineKeyboardButton(mk("TP2", "50%@TP2 (sisa manual)"), callback_data="sv:tp_partial:TP2")],
+        [InlineKeyboardButton("── 🎯 Full TP ──", callback_data="noop")],
+        [InlineKeyboardButton(mk("FULL_TP1", "100% di TP1"), callback_data="sv:tp_partial:FULL_TP1"),
+         InlineKeyboardButton(mk("FULL_TP2", "100% di TP2"), callback_data="sv:tp_partial:FULL_TP2")],
+        [InlineKeyboardButton(mk("NONE", "✋ Manual Exit"), callback_data="sv:tp_partial:NONE")],
         back("at:menu"),
     ]
 
@@ -304,6 +311,65 @@ def kb_margin_type():
 # ══════════════════════════════════════════════════════════════════════════════
 # COMMAND HANDLERS
 # ══════════════════════════════════════════════════════════════════════════════
+
+
+def kb_trade_mode():
+    cfg = cfg_load()
+    cur = cfg.get("trade_mode", "paper")
+    mk  = lambda v, label: label + (" ✓" if cur == v else "")
+    return [
+        [InlineKeyboardButton(mk("paper", "📝 Paper Trade"), callback_data="sv:trade_mode:paper")],
+        [InlineKeyboardButton(mk("live", "💰 Live Trade"), callback_data="sv:trade_mode:live")],
+        back("at:menu"),
+    ]
+
+def kb_margin_mode():
+    cfg = cfg_load()
+    cur = cfg.get("margin_mode", "cross")
+    mk  = lambda v, label: label + (" ✓" if cur == v else "")
+    return [
+        [InlineKeyboardButton(mk("cross", "🔀 Cross"), callback_data="sv:margin_mode:cross")],
+        [InlineKeyboardButton(mk("isolated", "🔒 Isolated"), callback_data="sv:margin_mode:isolated")],
+        back("at:menu"),
+    ]
+
+def kb_tp_settings():
+    cfg = cfg_load()
+    mode = cfg.get("tp_mode", "partial")
+    mk = lambda v, label: label + (" ✓" if mode == v else "")
+    buttons = [
+        [InlineKeyboardButton(mk("partial", "📊 Partial (Persentase)"), callback_data="sv:tp_mode:partial")],
+        [InlineKeyboardButton(mk("full", "🎯 Full (Semua di satu TP)"), callback_data="sv:tp_mode:full")],
+    ]
+    if mode == "partial":
+        buttons.append([InlineKeyboardButton("✏️ Set Persentase TP", callback_data="at:tp_pct")])
+    elif mode == "full":
+        buttons.append([InlineKeyboardButton("🎯 Pilih Target TP", callback_data="at:tp_full")])
+    buttons.append(back("at:menu"))
+    return buttons
+
+def kb_tp_pct():
+    cfg = cfg_load()
+    tp1 = cfg.get("tp1_pct", 30)
+    tp2 = cfg.get("tp2_pct", 30)
+    tp3 = cfg.get("tp3_pct", 40)
+    return [
+        [InlineKeyboardButton(f"TP1: {tp1}%", callback_data="fi:tp1_pct")],
+        [InlineKeyboardButton(f"TP2: {tp2}%", callback_data="fi:tp2_pct")],
+        [InlineKeyboardButton(f"TP3: {tp3}%", callback_data="fi:tp3_pct")],
+        back("at:tp_settings"),
+    ]
+
+def kb_tp_full():
+    cfg = cfg_load()
+    target = cfg.get("tp_full_target", "TP1")
+    mk = lambda v, label: label + (" ✓" if target == v else "")
+    return [
+        [InlineKeyboardButton(mk("TP1", "🎯 TP1"), callback_data="sv:tp_full_target:TP1")],
+        [InlineKeyboardButton(mk("TP2", "🎯 TP2"), callback_data="sv:tp_full_target:TP2")],
+        [InlineKeyboardButton(mk("TP3", "🎯 TP3"), callback_data="sv:tp_full_target:TP3")],
+        back("at:tp_settings"),
+    ]
 
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not ok(update): return await deny(update)
@@ -353,6 +419,11 @@ async def cmd_closepapr(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             parse_mode="Markdown")
     except ValueError:
         await update.message.reply_text("❌ Format salah. Contoh: `/closepapr 3 98000`", parse_mode="Markdown")
+
+async def cmd_portfolio(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ok(update): return await deny(update)
+    await update.message.reply_text(format_portfolio_heatmap(), parse_mode="Markdown")
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # CONVERSATION HANDLER — Free-text input
@@ -417,7 +488,7 @@ async def conv_receive(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             tech   = await analyzer.tech.full_analysis(sym)
             if not ticker or not tech:
                 await update.message.reply_text(f"❌ Tidak bisa fetch data untuk {sym}")
-            elif tech["execution"]["entry_mode"] == "NO TRADE":
+            elif "NO TRADE" in tech["execution"]["entry_mode"]:
                 await update.message.reply_text(f"⚠️ {sym}: NO TRADE saat ini (tidak ada setup valid)")
             else:
                 e = tech["execution"]; tp = e["tp"]
@@ -501,6 +572,13 @@ async def conv_receive(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(
                 f"✅ Leverage: `{val}x`\n\n{cfg_summary()}", parse_mode="Markdown")
 
+        elif action == "fi:max_hold":
+            val = int(text)
+            if not 0 <= val <= 168: raise ValueError("0-168 jam")
+            set_val("max_holding_hours", val)
+            status = f"`{val} jam`" if val > 0 else "`nonaktif`"
+            await update.message.reply_text(f"OK Max Hold: {status}\n\n{cfg_summary()}", parse_mode="Markdown")
+
         elif action == "fi:margin_value":
             val = float(text)
             if val <= 0: raise ValueError("harus > 0")
@@ -511,6 +589,24 @@ async def conv_receive(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             disp = f"{val}%" if m_type == "percentage" else f"${val} USD"
             await update.message.reply_text(
                 f"✅ Margin: `{disp}`\n\n{cfg_summary()}", parse_mode="Markdown")
+
+        elif action == "fi:tp1_pct":
+            val = int(text)
+            if not 1 <= val <= 99: raise ValueError("1-99")
+            set_val("tp1_pct", val)
+            await update.message.reply_text(f"✅ TP1 Qty: `{val}%`", parse_mode="Markdown")
+
+        elif action == "fi:tp2_pct":
+            val = int(text)
+            if not 1 <= val <= 99: raise ValueError("1-99")
+            set_val("tp2_pct", val)
+            await update.message.reply_text(f"✅ TP2 Qty: `{val}%`", parse_mode="Markdown")
+
+        elif action == "fi:tp3_pct":
+            val = int(text)
+            if not 1 <= val <= 99: raise ValueError("1-99")
+            set_val("tp3_pct", val)
+            await update.message.reply_text(f"✅ TP3 Qty: `{val}%`", parse_mode="Markdown")
 
     except ValueError as e:
         await update.message.reply_text(f"❌ Input tidak valid: {e}\nCoba lagi.", parse_mode="Markdown")
@@ -531,7 +627,8 @@ async def conv_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 CONV_TRIGGERS = {"a:analyze_ask","a:bt_ask","a:paper_manual_ask",
                  "a:paper_close_ask","fi:mcap","fi:score","fi:topn","fi:interval","fi:tf",
-                 "fi:leverage","fi:margin_value","fi:max_open"}
+                 "fi:leverage","fi:margin_value","fi:max_open",
+                 "fi:tp1_pct","fi:tp2_pct","fi:tp3_pct","fi:max_hold"}
 
 async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -541,6 +638,7 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     d       = q.data
     chat_id = q.message.chat_id
+    if d == "noop": return
 
     # ── Navigation ───────────────────────────────────────────────────────────
     if d == "m:main":
@@ -557,14 +655,26 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     elif d == "m:backtest":await edit_or_new(q, "🔬 *Backtest*\nPilih aksi:", kb_backtest())
     elif d == "m:settings":await edit_or_new(q, f"⚙️ *Settings*\n\n{cfg_summary()}", kb_settings())
     elif d == "m:stats":
-        s = get_full_stats(); ps = get_paper_stats()
-        await edit_or_new(q,
-            f"📊 *Statistik*\n\n"
-            f"*Signals*\nClosed:{s['total_closed']} Win:{s['wins']} Loss:{s['losses']}\n"
-            f"WR:{s['winrate_pct']}% · PF:{s['profit_factor']} · Exp:{s['expectancy']:+.2f}%\n"
-            f"Running:{s['running_positions']} · Max Streak:{s['max_streak']}\n\n"
-            f"*Paper Trade*\nOpen:{ps['open']} WR:{ps['winrate']}% PnL:${ps['total_pnl_usd']}",
-            back("m:main"))
+        try:
+            s  = get_full_stats()
+            ps = get_paper_stats()
+            try:
+                from execution.auto_trader import get_auto_trade_stats
+                at = get_auto_trade_stats()
+                at_txt = (f"\n\n*Auto Trade*\nOpen:{at.get('open',0)} "
+                          f"Win:{at.get('wins',0)} Loss:{at.get('losses',0)} "
+                          f"WR:{at.get('winrate_pct',0)}% PnL:${at.get('total_pnl_usd',0):.2f}")
+            except Exception: at_txt = ""
+            await edit_or_new(q,
+                f"📊 *Statistik*\n\n"
+                f"*Signals*\nClosed:{s['total_closed']} Win:{s['wins']} Loss:{s['losses']}\n"
+                f"WR:{s['winrate_pct']}% · PF:{s['profit_factor']} · Exp:{s['expectancy']:+.2f}%\n"
+                f"Running:{s['running_positions']} · Max Streak:{s['max_streak']}\n\n"
+                f"*Paper Trade*\nOpen:{ps['open']} WR:{ps['winrate']}% PnL:${ps['total_pnl_usd']}"
+                + at_txt,
+                back("m:main"))
+        except Exception as e:
+            await edit_or_new(q, f"❌ Error statistik: {str(e)[:200]}", back("m:main"))
 
     # ── Settings sub-menus ────────────────────────────────────────────────────
     elif d == "s:mode":     await edit_or_new(q, "⚙️ *Mode Trading*\nPilih:", kb_mode())
@@ -590,12 +700,12 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             else:
                 for k,v in [("tf_bias","1d"),("tf_structure","4h"),("tf_entry","1h"),("tf_regime","1w")]:
                     set_val(k, v)
-            await edit_or_new(q, f"✅ Mode → `{val}` + TF preset diterapkan\n\n{cfg_summary()}", back("m:settings"))
+            await edit_or_new(q, f"✅ Mode → `{val}` + TF preset diterapkan\n\n{cfg_summary()}", back("at:menu"))
 
         elif key == "tf":
             b,s,e = parts[2], parts[3], parts[4]
             set_val("tf_bias",b); set_val("tf_structure",s); set_val("tf_entry",e)
-            await edit_or_new(q, f"✅ TF → `{b}/{s}/{e}`\n\n{cfg_summary()}", back("m:settings"))
+            await edit_or_new(q, f"✅ TF → `{b}/{s}/{e}`\n\n{cfg_summary()}", back("at:menu"))
 
         elif key == "mcap":
             if val == "custom":
@@ -604,7 +714,7 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 ctx.user_data["_in_conv"] = True
             else:
                 mv = float(val) * 1_000_000; set_val("min_mcap_usd", mv)
-                await edit_or_new(q, f"✅ Min MCap → `${mv/1e6:.0f}M`\n\n{cfg_summary()}", back("m:settings"))
+                await edit_or_new(q, f"✅ Min MCap → `${mv/1e6:.0f}M`\n\n{cfg_summary()}", back("at:menu"))
 
         elif key == "score":
             if val == "custom":
@@ -613,7 +723,7 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 ctx.user_data["_in_conv"] = True
             else:
                 set_val("min_score", int(val))
-                await edit_or_new(q, f"✅ Min Score → `{val}/{MAX_SCORE}`\n\n{cfg_summary()}", back("m:settings"))
+                await edit_or_new(q, f"✅ Min Score → `{val}/{MAX_SCORE}`\n\n{cfg_summary()}", back("at:menu"))
 
         elif key == "mod_score":
             if val == "custom":
@@ -622,11 +732,11 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 ctx.user_data["_in_conv"] = True
             else:
                 set_val("mod_score", int(val))
-                await edit_or_new(q, f"✅ Mod Score → `{val}/{MAX_SCORE}`\n\n{cfg_summary()}", back("m:settings"))
+                await edit_or_new(q, f"✅ Mod Score → `{val}/{MAX_SCORE}`\n\n{cfg_summary()}", back("at:menu"))
 
         elif key == "topn":
             set_val("top_n_signals", int(val))
-            await edit_or_new(q, f"✅ Top N → `{val}`\n\n{cfg_summary()}", back("m:settings"))
+            await edit_or_new(q, f"✅ Top N → `{val}`\n\n{cfg_summary()}", back("at:menu"))
 
         elif key == "max_open":
             set_val("max_open_positions", int(val))
@@ -653,7 +763,32 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
         elif key == "tp_partial":
             set_val("tp_partial", val.upper())
-            await edit_or_new(q, f"✅ TP Partial → `{val.upper()}`\n\n{cfg_summary()}", back("at:menu"))
+            labels = {"TP1":"Partial 50%@TP1+50%@TP2","TP2":"Partial 50%@TP2","FULL_TP1":"Full 100%@TP1","FULL_TP2":"Full 100%@TP2","NONE":"Manual Exit"}
+            lbl = labels.get(val.upper(), val.upper())
+            await edit_or_new(q, f"✅ TP Mode → `{lbl}`\n\n{cfg_summary()}", back("at:menu"))
+
+        
+        elif key == "tp_mode":
+            set_val("tp_mode", val)
+            mode_label = "Partial" if val == "partial" else "Full"
+            await edit_or_new(q, f"🎯 *TP Settings*\n\nMode: {mode_label}", kb_tp_settings())
+
+        elif key == "tp_full_target":
+            set_val("tp_full_target", val)
+            msg = "🎯 *TP Settings*\n\nTarget Full: " + val
+            await edit_or_new(q, msg, kb_tp_settings())
+
+        
+        elif key == "trade_mode":
+            set_val("trade_mode", val)
+            set_val("auto_trade_enabled", val == "live")
+            label = "Paper" if val == "paper" else "Live"
+            await edit_or_new(q, f"✅ Trade Mode → `{label}`\n\n{cfg_summary()}", back("at:menu"))
+
+        elif key == "margin_mode":
+            set_val("margin_mode", val)
+            label = "Cross" if val == "cross" else "Isolated"
+            await edit_or_new(q, f"✅ Margin Mode → `{label}`\n\n{cfg_summary()}", back("at:menu"))
 
         elif key == "margin_type":
             set_val("margin_type", val)
@@ -766,6 +901,84 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             "• *TP2* — Tutup 50% posisi di TP2, sisa 50% dipegang (tanpa TP)\n"
             "• *NONE* — Tidak ada TP otomatis, exit manual\n\nPilih:",
             kb_tp_partial())
+
+    
+    elif d == "at:trade_mode":
+        await edit_or_new(q, "📊 *Trade Mode*\n\nPilih mode trading:", kb_trade_mode())
+
+    elif d == "at:margin_mode":
+        await edit_or_new(q, "🔀 *Margin Mode*\n\nPilih tipe margin:", kb_margin_mode())
+
+    elif d == "at:tp_settings":
+        await edit_or_new(q, "🎯 *TP Partial*\n\n• *TP1* — Tutup 50% posisi di TP1, sisa 50% di TP2\n• *TP2* — Tutup 50% posisi di TP2, sisa tanpa TP otomatis\n• *NONE* — Tidak ada TP otomatis, exit manual\n\nPilih:", kb_tp_partial())
+
+    elif d == "at:tp_pct":
+        await edit_or_new(q, "✏️ *Set Persentase TP*\n\nAtur persentase quantity untuk setiap level TP (total 100%):", kb_tp_pct())
+
+    elif d == "at:tp_full":
+        await edit_or_new(q, "🎯 *Pilih Target TP untuk Full Mode*\n\nSeluruh quantity akan dijual di level ini:", kb_tp_full())
+
+    elif d == "at:watchlist":
+        lines = ["📋 *OB Watchlist*\n"]
+        if OB_MONITOR_ENABLED:
+            zones = get_watching_zones()
+            if not zones:
+                lines.append("_Tidak ada zona yang dipantau_\nAkan muncul setelah scan.")
+            else:
+                for z in zones[:10]:
+                    icon = "🔴" if z["direction"]=="SHORT" else "🟢"
+                    dist_info = ""
+                    lines.append(
+                        f"{icon} *{z['symbol']}* {z['direction']}\n"
+                        f"  OB: `{z['ob_low']:.5f}` — `{z['ob_high']:.5f}`\n"
+                        f"  Score:`{z['score']}` Str:`{z.get('strength',0)}` "
+                        f"[{z['status']}]"
+                    )
+        else:
+            lines.append("⚠️ OB Monitor belum aktif")
+        await edit_or_new(q, "\n".join(lines),
+            [[InlineKeyboardButton("🔄 Refresh", callback_data="at:watchlist")],
+             [InlineKeyboardButton("« Kembali", callback_data="at:menu")]])
+
+    elif d == "at:positions":
+        trades = get_open_auto_trades()
+        lines  = [f"📊 *Live Posisi* ({len(trades)} open)\n"]
+        if not trades:
+            lines.append("_Tidak ada posisi terbuka_")
+        else:
+            try:
+                import ccxt
+                from core.config import BINANCE_API_KEY, BINANCE_SECRET_KEY
+                ex  = ccxt.binanceusdm({"apiKey":BINANCE_API_KEY,"secret":BINANCE_SECRET_KEY,"enableRateLimit":True})
+                tks = ex.fetch_tickers([t["symbol"]+"/USDT:USDT" for t in trades])
+            except: tks = {}
+            phase_map = {0:"🔵 OB SL",1:"🟡 BE",2:"🟢 Trail"}
+            for t in trades:
+                ep    = float(t["entry_price"]); sl = float(t["sl_price"])
+                tp1   = float(t["tp1_price"])
+                price = float((tks.get(t["symbol"]+"/USDT:USDT",{})).get("last") or ep)
+                pnl   = (price-ep)*float(t["quantity"]) if t["direction"]=="LONG" else (ep-price)*float(t["quantity"])
+                phase = phase_map.get(t.get("trail_phase",0),"🔵 OB SL")
+                sl_pct = abs(price-sl)/price*100
+                lines.append(
+                    f"{'🟢' if t['direction']=='LONG' else '🔴'} *{t['symbol']}* {t['direction']}\n"
+                    f"  Entry:`{ep:.5f}` Now:`{price:.5f}`\n"
+                    f"  SL:`{sl:.5f}`(-{sl_pct:.1f}%) TP1:`{tp1:.5f}`\n"
+                    f"  PnL:`${pnl:+.3f}` {phase}"
+                )
+        await edit_or_new(q, "\n".join(lines),
+            [[InlineKeyboardButton("🔄 Refresh", callback_data="at:positions")],
+             [InlineKeyboardButton("« Kembali", callback_data="at:menu")]])
+
+    elif d == "at:max_hold":
+        ctx.user_data["conv_action"] = "fi:max_hold"
+        cur_val = cfg_get("max_holding_hours") or 48
+        await q.message.reply_text(f"⏰ *Max Holding Time*\n\nSaat ini: `{cur_val} jam`\n\nKetik jumlah jam (1-168) atau `0` untuk nonaktifkan:", parse_mode="Markdown")
+        ctx.user_data["_in_conv"] = True
+
+    elif d == "at:portfolio":
+        await edit_or_new(q, format_portfolio_heatmap(), back("at:menu"))
+
 
     elif d == "at:balance":
         bal = get_futures_balance()
@@ -880,6 +1093,7 @@ async def post_init(app):
         BotCommand("start",     "Buka menu utama"),
         BotCommand("analyze",   "Analisa koin: /analyze SOL"),
         BotCommand("backtest",  "Backtest: /backtest SOL"),
+        BotCommand("portfolio", "Lihat heatmap portofolio"),
         BotCommand("closepapr", "Tutup paper: /closepapr 3 98000"),
         BotCommand("cancel",    "Batalkan input"),
     ])
@@ -894,6 +1108,7 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("analyze", cmd_analyze))
     app.add_handler(CommandHandler("backtest", cmd_backtest))
+    app.add_handler(CommandHandler("portfolio", cmd_portfolio))
     app.add_handler(CommandHandler("closepapr", cmd_closepapr))
 
     # ConversationHandler HARUS di atas CallbackQueryHandler tanpa pattern.

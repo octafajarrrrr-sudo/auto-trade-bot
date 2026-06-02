@@ -38,7 +38,8 @@ TELEGRAM_CHAT_ID   = os.getenv("TELEGRAM_CHAT_ID", "")
 # ── TRADE MODE ────────────────────────────────────────────────────────────────
 # "paper" → simulasi paper trade (default, aman)
 # "live"  → eksekusi order nyata ke Binance Futures
-TRADE_MODE = os.getenv("TRADE_MODE", "paper").strip().lower()
+TRADE_MODE = __import__("core.settings", fromlist=["load"]).load().get("trade_mode", "paper")
+
 
 # ── DEFILLAMA ────────────────────────────────────────────────────────────────
 # Fungsi: TVL, DEX volume, stablecoin flows, token unlocks, hacks, bridges

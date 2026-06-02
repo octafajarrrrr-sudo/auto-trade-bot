@@ -549,24 +549,40 @@ class TechnicalEngine:
     # ──────────────────────────────────────────────────────────────────────
     # FIBONACCI TP
     # ──────────────────────────────────────────────────────────────────────
-    def calc_fibonacci_tp(self, entry, sl, direction="LONG"):
+    def calc_fibonacci_tp(self, entry, sl, direction="LONG", opposing_ob_price=None):
         """
-        TP1 = 2R   (minimum swing — wajib RR 1:2)
+        TP1 = Nearest opposing OB (min RR 1:2)
+              LONG  → nearest Bearish OB ob_low (supply zone)
+              SHORT → nearest Bullish OB ob_high (demand zone)
+              Fallback: 2R jika tidak ada opposing OB
         TP2 = 2.618R (Fibonacci ekstensi)
         TP3 = 3.618R (Fibonacci ekstensi)
         TP4 = 4.236R (Full extension)
         """
         risk = abs(entry - sl)
+        min_tp1_long  = round(entry + risk * 2.0, 6)
+        min_tp1_short = round(entry - risk * 2.0, 6)
+
         if direction == "LONG":
+            # TP1: gunakan OB berlawanan jika lebih jauh dari 2R minimum
+            if opposing_ob_price and opposing_ob_price > min_tp1_long:
+                tp1 = round(opposing_ob_price, 6)
+            else:
+                tp1 = min_tp1_long
             return {
-                "TP1":      round(entry + risk * 2.0,   6),
+                "TP1":      tp1,
                 "TP2":      round(entry + risk * 2.618, 6),
                 "TP3":      round(entry + risk * 3.618, 6),
                 "TP4_MOON": round(entry + risk * 4.236, 6),
             }
         else:
+            # TP1: gunakan OB berlawanan jika lebih jauh dari 2R minimum
+            if opposing_ob_price and opposing_ob_price < min_tp1_short:
+                tp1 = round(opposing_ob_price, 6)
+            else:
+                tp1 = min_tp1_short
             return {
-                "TP1":      round(entry - risk * 2.0,   6),
+                "TP1":      tp1,
                 "TP2":      round(entry - risk * 2.618, 6),
                 "TP3":      round(entry - risk * 3.618, 6),
                 "TP4_MOON": round(entry - risk * 4.236, 6),
@@ -601,14 +617,14 @@ class TechnicalEngine:
         bullish_obs = []
         bearish_obs = []
 
-        for i in range(max(2, n - 50), n - 2):
+        for i in range(max(2, n - 100), n - 2):
             body_i = abs(closes[i] - opens[i])
 
             # ── Bullish OB ──────────────────────────────────────────────────
             if closes[i] < opens[i]:  # candle bearish
                 for j in range(i+1, min(i+4, n)):
                     body_j = abs(closes[j] - opens[j])
-                    if closes[j] > opens[j] and body_j > atr * 1.2:
+                    if closes[j] > opens[j] and body_j > atr * 1.0:
                         strength = 1
                         
                         if body_j > atr * 2.0:
@@ -651,7 +667,7 @@ class TechnicalEngine:
             elif closes[i] > opens[i]:  # candle bullish
                 for j in range(i+1, min(i+4, n)):
                     body_j = abs(closes[j] - opens[j])
-                    if closes[j] < opens[j] and body_j > atr * 1.2:
+                    if closes[j] < opens[j] and body_j > atr * 1.0:
                         strength = 1
                         
                         if body_j > atr * 2.0:
@@ -796,6 +812,218 @@ class TechnicalEngine:
             "score_bonus": score_bonus,
         }
 
+    # ──────────────────────────────────────────────────────────────────────
+    # MOMENTUM SCANNER & DIVERGENCE DETECTOR (Phase 2)
+    # ──────────────────────────────────────────────────────────────────────
+    def calculate_adx(self, df, period=14):
+        """
+        Hitung Average Directional Index (ADX) menggunakan Wilder's smoothing.
+        Returns dict: {"adx", "plus_di", "minus_di"}
+        """
+        if len(df) < period * 2:
+            return {"adx": 0.0, "plus_di": 50.0, "minus_di": 50.0}
+
+        high = df["high"]
+        low = df["low"]
+        close = df["close"]
+
+        tr1 = high - low
+        tr2 = (high - close.shift(1)).abs()
+        tr3 = (low - close.shift(1)).abs()
+        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+
+        up_move = high.diff(1)
+        down_move = low.shift(1) - low
+
+        plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+        minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
+
+        plus_dm = pd.Series(plus_dm, index=df.index)
+        minus_dm = pd.Series(minus_dm, index=df.index)
+
+        tr_smooth = tr.ewm(span=2*period-1, adjust=False).mean()
+        plus_dm_smooth = plus_dm.ewm(span=2*period-1, adjust=False).mean()
+        minus_dm_smooth = minus_dm.ewm(span=2*period-1, adjust=False).mean()
+
+        plus_di = 100 * (plus_dm_smooth / tr_smooth.replace(0, 1e-9))
+        minus_di = 100 * (minus_dm_smooth / tr_smooth.replace(0, 1e-9))
+
+        dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, 1e-9)
+        adx = dx.ewm(span=2*period-1, adjust=False).mean()
+
+        return {
+            "adx": float(adx.values[-1]),
+            "plus_di": float(plus_di.values[-1]),
+            "minus_di": float(minus_di.values[-1])
+        }
+
+    def calculate_roc(self, df, period=14):
+        """
+        Hitung Rate of Change (ROC) percentage.
+        """
+        close = df["close"]
+        if len(close) <= period:
+            return 0.0
+        prev_close = close.shift(period)
+        roc = (close - prev_close) / prev_close * 100
+        return float(roc.values[-1])
+
+    def calculate_vol_mult(self, df, period=20):
+        """
+        Hitung volume saat ini dibanding volume rata-rata (Volume Multiplier).
+        """
+        volume = df["volume"]
+        if len(volume) < period:
+            return 1.0
+        vol_sma = volume.rolling(window=period).mean()
+        current_vol = volume.values[-1]
+        avg_vol = vol_sma.values[-1]
+        if avg_vol == 0:
+            return 1.0
+        return float(current_vol / avg_vol)
+
+    def get_momentum_score(self, df, direction):
+        """
+        Scoring momentum (+0.5 s/d +2.0 points) berdasarkan ADX, ROC, dan Volume Multiplier.
+        """
+        adx_res = self.calculate_adx(df)
+        roc = self.calculate_roc(df)
+        vol_mult = self.calculate_vol_mult(df)
+
+        score = 0.0
+
+        if vol_mult > 1.5:
+            score += 0.5
+
+        if direction == "BULLISH" and roc > 0:
+            score += 0.5
+        elif direction == "BEARISH" and roc < 0:
+            score += 0.5
+
+        adx = adx_res["adx"]
+        plus_di = adx_res["plus_di"]
+        minus_di = adx_res["minus_di"]
+
+        if adx > 25:
+            if direction == "BULLISH" and plus_di > minus_di:
+                score += 1.0
+            elif direction == "BEARISH" and minus_di > plus_di:
+                score += 1.0
+
+        return score, {
+            "adx": round(adx, 2),
+            "plus_di": round(plus_di, 2),
+            "minus_di": round(minus_di, 2),
+            "roc": round(roc, 2),
+            "vol_mult": round(vol_mult, 2),
+            "score": score
+        }
+
+    def calculate_rsi(self, df, period=14):
+        """
+        Hitung Relative Strength Index (RSI).
+        """
+        close = df["close"]
+        if len(close) < period:
+            return pd.Series(50.0, index=df.index)
+        delta = close.diff()
+        gain = np.where(delta > 0, delta, 0.0)
+        loss = np.where(delta < 0, -delta, 0.0)
+
+        gain_series = pd.Series(gain, index=df.index)
+        loss_series = pd.Series(loss, index=df.index)
+
+        avg_gain = gain_series.ewm(span=2*period-1, adjust=False).mean()
+        avg_loss = loss_series.ewm(span=2*period-1, adjust=False).mean()
+
+        rs = avg_gain / avg_loss.replace(0, 1e-9)
+        rsi = 100 - (100 / (1 + rs))
+        return rsi
+
+    def calculate_macd(self, df, fast=12, slow=26, signal=9):
+        """
+        Hitung MACD line, signal line, dan histogram.
+        """
+        close = df["close"]
+        if len(close) < slow:
+            zero_series = pd.Series(0.0, index=df.index)
+            return zero_series, zero_series, zero_series
+        ema_fast = close.ewm(span=fast, adjust=False).mean()
+        ema_slow = close.ewm(span=slow, adjust=False).mean()
+        macd_line = ema_fast - ema_slow
+        signal_line = macd_line.ewm(span=signal, adjust=False).mean()
+        hist = macd_line - signal_line
+        return macd_line, signal_line, hist
+
+    def find_pivots(self, df, window=3):
+        """
+        Cari Swing Highs dan Swing Lows (pivots).
+        """
+        highs = df["high"].values
+        lows = df["low"].values
+        n = len(df)
+        sh = []
+        sl = []
+        for i in range(window, n - 2):
+            if highs[i] == max(highs[i - window : i + window + 1]):
+                sh.append((i, float(highs[i])))
+            if lows[i] == min(lows[i - window : i + window + 1]):
+                sl.append((i, float(lows[i])))
+        return sh, sl
+
+    def detect_divergences(self, df, nearest_ob=None, direction="BULLISH", timeframe_label=""):
+        """
+        Deteksi Bullish/Bearish RSI dan MACD divergence pada pivots swing terdekat.
+        """
+        rsi = self.calculate_rsi(df)
+        macd_line, _, _ = self.calculate_macd(df)
+
+        sh, sl = self.find_pivots(df, window=3)
+
+        if direction == "BULLISH":
+            if len(sl) < 2:
+                return False, "Pivot tidak cukup"
+            idx1, price1 = sl[-2]
+            idx2, price2 = sl[-1]
+
+            rsi_div = (price2 < price1) and (rsi.values[idx2] > rsi.values[idx1])
+            macd_div = (price2 < price1) and (macd_line.values[idx2] > macd_line.values[idx1])
+
+            is_div = rsi_div or macd_div
+            if is_div:
+                if nearest_ob:
+                    ob_high = nearest_ob["ob_high"]
+                    ob_low = nearest_ob["ob_low"]
+                    dist = abs(price2 - ob_high) / price2
+                    if dist <= 0.025 or (price2 >= ob_low and price2 <= ob_high):
+                        return True, f"Bullish divergence confirmed at OB ({timeframe_label}) (RSI:{rsi_div}, MACD:{macd_div})"
+                    else:
+                        return False, f"Bullish divergence found but not near OB ({timeframe_label}) (price:{price2:.4f}, ob_high:{ob_high:.4f})"
+                else:
+                    return True, f"Bullish divergence confirmed ({timeframe_label}) (RSI:{rsi_div}, MACD:{macd_div})"
+        else:
+            if len(sh) < 2:
+                return False, "Pivot tidak cukup"
+            idx1, price1 = sh[-2]
+            idx2, price2 = sh[-1]
+
+            rsi_div = (price2 > price1) and (rsi.values[idx2] < rsi.values[idx1])
+            macd_div = (price2 > price1) and (macd_line.values[idx2] < macd_line.values[idx1])
+
+            is_div = rsi_div or macd_div
+            if is_div:
+                if nearest_ob:
+                    ob_high = nearest_ob["ob_high"]
+                    ob_low = nearest_ob["ob_low"]
+                    dist = abs(price2 - ob_low) / price2
+                    if dist <= 0.025 or (price2 >= ob_low and price2 <= ob_high):
+                        return True, f"Bearish divergence confirmed at OB ({timeframe_label}) (RSI:{rsi_div}, MACD:{macd_div})"
+                    else:
+                        return False, f"Bearish divergence found but not near OB ({timeframe_label}) (price:{price2:.4f}, ob_low:{ob_low:.4f})"
+                else:
+                    return True, f"Bearish divergence confirmed ({timeframe_label}) (RSI:{rsi_div}, MACD:{macd_div})"
+
+        return False, "Tidak ada divergence"
 
     async def full_analysis(self, symbol,
                       htf="4h", mtf="1h", ltf="15m", regime_tf="1d") -> dict | None:
@@ -830,10 +1058,21 @@ class TechnicalEngine:
         htf_ob        = self.detect_order_blocks(df_htf)
         htf_gc_dc     = self.detect_golden_death_cross(df_htf)
 
+        # ── Momentum & Divergence (Phase 2) ─────────────────────────────
+        htf_momentum_bull, htf_mom_details_bull = self.get_momentum_score(df_htf, "BULLISH")
+        htf_momentum_bear, htf_mom_details_bear = self.get_momentum_score(df_htf, "BEARISH")
+
+        bull_div_htf, bull_div_msg_htf = self.detect_divergences(df_htf, htf_ob.get("nearest_bull"), "BULLISH", "4h")
+        bull_div_ltf, bull_div_msg_ltf = self.detect_divergences(df_ltf, ltf_ob.get("nearest_bull"), "BULLISH", "15m")
+
+        bear_div_htf, bear_div_msg_htf = self.detect_divergences(df_htf, htf_ob.get("nearest_bear"), "BEARISH", "4h")
+        bear_div_ltf, bear_div_msg_ltf = self.detect_divergences(df_ltf, ltf_ob.get("nearest_bear"), "BEARISH", "15m")
+
         # ── MTF (H1) — Structure & Zone ───────────────────────────────
         mtf_structure = self.detect_structure(df_mtf, lookback=3)
         mtf_fvg       = self.detect_fvg(df_mtf)
         mtf_liquidity = self.detect_liquidity_sweep(df_mtf)
+        mtf_ob        = self.detect_order_blocks(df_mtf)
 
         # ── LTF (M15) — Entry Trigger ─────────────────────────────────
         ltf_structure    = self.detect_structure(df_ltf, lookback=3)
@@ -884,11 +1123,21 @@ class TechnicalEngine:
         elif any(x in htf_wyckoff["phase"] for x in ["DISTRIBUTION", "MARKDOWN"]):
             bearish_signals += 1
 
-        # Order Block proximity (0-1)
-        if htf_ob["has_bull_setup"]:   # price pulling back to bullish OB
-            bullish_signals += 1
-        if htf_ob["has_bear_setup"]:   # price rallying to bearish OB
-            bearish_signals += 1
+        # Order Block proximity — hanya hitung OB yang DEKAT dengan harga (< 2%)
+        if htf_ob.get("nearest_bull"):
+            ob_bull = htf_ob["nearest_bull"]
+            cur_p   = htf_ob.get("current", 0)
+            if cur_p > 0:
+                dist = abs(cur_p - ob_bull["ob_high"]) / cur_p
+                if dist < 0.04:  # OB dalam 4% dari harga
+                    bullish_signals += 1
+        if htf_ob.get("nearest_bear"):
+            ob_bear = htf_ob["nearest_bear"]
+            cur_p   = htf_ob.get("current", 0)
+            if cur_p > 0:
+                dist = abs(ob_bear["ob_low"] - cur_p) / cur_p
+                if dist < 0.04:
+                    bearish_signals += 1
 
         # GC/DC bonus (0-1)
         if htf_gc_dc["fresh_gc"]:
@@ -923,7 +1172,20 @@ class TechnicalEngine:
         if has_bear_ltf_confirm:
             bearish_signals += 1
 
+        # ── EVENT-DRIVEN WORKFLOW (M15 FIRST) ──
+        # Deteksi setup LTF (M15) sebagai prioritas utama
+        ltf_bull_ob = ltf_ob.get("nearest_bull")
+        ltf_bull_valid = (ltf_ob["has_bull_setup"] and ltf_bull_ob and ltf_bull_ob.get("strength", 0) >= 1)
+        
+        ltf_bear_ob = ltf_ob.get("nearest_bear")
+        ltf_bear_valid = (ltf_ob["has_bear_setup"] and ltf_bear_ob and ltf_bear_ob.get("strength", 0) >= 1)
+
+        # Jika ada setup M15, kita longgarkan syarat HTF bias
+        is_bull_setup = ltf_bull_valid
+        is_bear_setup = ltf_bear_valid
+
         # Final bias
+        print(f"📊 SKOR H4 [{symbol}]: Poin Bull={bullish_signals} | Poin Bear={bearish_signals} | GC/DC Short Block={gc_dc_block_short}")
         if bullish_signals > bearish_signals and bullish_signals >= 3:
             htf_bias = "BULLISH"
         elif bearish_signals > bullish_signals and bearish_signals >= 3:
@@ -938,18 +1200,47 @@ class TechnicalEngine:
 
         # ── Execution Plan ─────────────────────────────────────────────
         current_price = df_ltf["close"].values[-1]
+        # --- INJEKSI DEFAULT VARIABEL (ANTI-CRASH) ---
+        mode = "NONE (NO SETUP)"
+        order_type = "NONE"
+        entry = current_price
+        sl = 0
+        sl_pct = 0
+        rr_val = 0
+        tp = {"TP1":0, "TP2":0, "TP3":0, "TP4_MOON":0}
+        # ---------------------------------------------
         atr           = ltf_displacement["atr"]
 
-        MAX_SL_PCT = 0.03    # 3% max SL (intraday)
+        MAX_SL_PCT = 0.05
+        # MIN_SL_PCT removed — SL ditentukan OB boundary + ATR
         MIN_RR     = 2.0
 
         if htf_bias == "BULLISH" and not gc_dc_block_long:
-            # Wajib entry via OB untuk presisi tinggi sesuai gambar
-            if ltf_ob["has_bull_setup"] and ltf_ob["nearest_bull"]:
-                ob    = ltf_ob["nearest_bull"]
+            # HTF Bias sudah Bullish. Sekarang hanya fokus mencari konfirmasi eksekusi di LTF (M15)
+            ltf_bull_ob = ltf_ob.get("nearest_bull")
+            ltf_bull_valid = (
+                ltf_ob["has_bull_setup"] and ltf_bull_ob is not None and
+                ltf_bull_ob.get("strength", 0) >= 1 and
+                abs(current_price - ltf_bull_ob["ob_high"]) / current_price < 0.10
+            )
+            # MTF OB sebagai soft confirmation (tidak memblokir jika tidak ada)
+            mtf_bull_bonus = (
+                mtf_ob.get("nearest_bull") and
+                mtf_ob["nearest_bull"].get("strength", 0) >= 1
+            )
+            
+            # Jika di M15 valid, langsung gas eksekusi (TIDAK PERLU H4 DEKAT)
+
+            # TRACER BULLISH (Hanya mencetak jika setup benar-benar ada)
+            if ltf_ob.get("has_bull_setup") and ltf_ob.get("nearest_bull"):
+                _ob = ltf_ob["nearest_bull"]
+                _d = (abs(current_price - _ob["ob_high"]) / current_price) * 100
+                print(f"🎯 TRACE LONG [{symbol}]: Harga={current_price:.4f} | Puncak OB={_ob['ob_high']:.4f} | Jarak={_d:.2f}% | Str={_ob.get('strength',0)}")
+            if ltf_bull_valid:
+                ob    = ltf_bull_ob
                 # Sesuai gambar: Entry saat pullback menyentuh tepi atas OB
-                entry = ob["entry_zone_top"] 
-                order_type = f"LIMIT (OB STR:{ob['strength']})"
+                entry = current_price
+                order_type = f"MARKET (OB STR:{ob['strength']})"
                 
                 sl_atr = entry - (atr * 1.5)
                 sl_cap = entry * (1 - MAX_SL_PCT)
@@ -960,23 +1251,52 @@ class TechnicalEngine:
                 risk   = entry - sl
                 if risk <= 0: risk = entry * MAX_SL_PCT
                 sl_pct = round(risk / entry * 100, 2)
-                min_rr_actual = MIN_RR + (0.5 if htf_gc_dc["bull_bias"] else 0)
-                tp     = self.calc_fibonacci_tp(entry, sl, "LONG")
+                min_rr_actual = MIN_RR + (0.5 if htf_gc_dc["bull_bias"] else 0) - (0.3 if mtf_bull_bonus else 0)
+                # Cari nearest Bearish OB di atas entry sebagai target TP1
+                _opp_ob_price = None
+                for _src_ob in (ltf_ob, mtf_ob, htf_ob):
+                    _bear_ob = _src_ob.get("nearest_bear")
+                    if _bear_ob and _bear_ob["ob_low"] > entry:
+                        _opp_ob_price = _bear_ob["ob_low"]
+                        break
+                tp     = self.calc_fibonacci_tp(entry, sl, "LONG", opposing_ob_price=_opp_ob_price)
                 rr_val = (tp["TP1"] - entry) / risk if risk > 0 else 0
-                mode   = f"LONG ({order_type})" if rr_val >= min_rr_actual else "NO TRADE"
+                mode   = f"LONG ({order_type})" if rr_val >= min_rr_actual else f"NO TRADE (RR={rr_val:.1f} < {min_rr_actual:.1f})"
             else:
                 entry = current_price
                 sl = 0; sl_pct = 0; rr_val = 0
                 tp = {"TP1":0,"TP2":0,"TP3":0,"TP4_MOON":0}
                 order_type = "NONE"
-                mode = "NO TRADE (No Bullish OB)"
+
+
+                mode = "NO TRADE (OB tidak konfirmasi HTF+LTF)"
 
         elif htf_bias == "BEARISH" and not gc_dc_block_short:
-            if ltf_ob["has_bear_setup"] and ltf_ob["nearest_bear"]:
-                ob    = ltf_ob["nearest_bear"]
+            # HTF Bias sudah Bearish. Sekarang hanya fokus mencari konfirmasi eksekusi di LTF (M15)
+            ltf_bear_ob = ltf_ob.get("nearest_bear")
+            ltf_bear_valid = (
+                ltf_ob["has_bear_setup"] and ltf_bear_ob is not None and
+                ltf_bear_ob.get("strength", 0) >= 1 and
+                abs(current_price - ltf_bear_ob["ob_low"]) / current_price < 0.10
+            )
+            # MTF OB sebagai soft confirmation (tidak memblokir jika tidak ada)
+            mtf_bear_bonus = (
+                mtf_ob.get("nearest_bear") and
+                mtf_ob["nearest_bear"].get("strength", 0) >= 1
+            )
+            
+            # Jika di M15 valid, langsung gas eksekusi (TIDAK PERLU H4 DEKAT)
+
+            # TRACER BEARISH (Hanya mencetak jika setup benar-benar ada)
+            if ltf_ob.get("has_bear_setup") and ltf_ob.get("nearest_bear"):
+                _ob = ltf_ob["nearest_bear"]
+                _d = (abs(current_price - _ob["ob_low"]) / current_price) * 100
+                print(f"🎯 TRACE SHORT [{symbol}]: Harga={current_price:.4f} | Dasar OB={_ob['ob_low']:.4f} | Jarak={_d:.2f}% | Str={_ob.get('strength',0)}")
+            if ltf_bear_valid:
+                ob    = ltf_bear_ob
                 # Sesuai gambar: Entry saat pullback menyentuh tepi bawah OB
-                entry = ob["entry_zone_bottom"]
-                order_type = f"LIMIT (OB STR:{ob['strength']})"
+                entry = current_price
+                order_type = f"MARKET (OB STR:{ob['strength']})"
                 
                 sl_atr = entry + (atr * 1.5)
                 sl_cap = entry * (1 + MAX_SL_PCT)
@@ -987,16 +1307,25 @@ class TechnicalEngine:
                 risk   = sl - entry
                 if risk <= 0: risk = entry * MAX_SL_PCT
                 sl_pct = round(risk / entry * 100, 2)
-                min_rr_actual = MIN_RR + (0.5 if htf_gc_dc["bear_bias"] else 0)
-                tp     = self.calc_fibonacci_tp(entry, sl, "SHORT")
+                min_rr_actual = MIN_RR + (0.5 if htf_gc_dc["bear_bias"] else 0) - (0.3 if mtf_bear_bonus else 0)
+                # Cari nearest Bullish OB di bawah entry sebagai target TP1
+                _opp_ob_price = None
+                for _src_ob in (ltf_ob, mtf_ob, htf_ob):
+                    _bull_ob = _src_ob.get("nearest_bull")
+                    if _bull_ob and _bull_ob["ob_high"] < entry:
+                        _opp_ob_price = _bull_ob["ob_high"]
+                        break
+                tp     = self.calc_fibonacci_tp(entry, sl, "SHORT", opposing_ob_price=_opp_ob_price)
                 rr_val = (entry - tp["TP1"]) / risk if risk > 0 else 0
-                mode   = f"SHORT ({order_type})" if rr_val >= min_rr_actual else "NO TRADE"
+                mode   = f"SHORT ({order_type})" if rr_val >= min_rr_actual else f"NO TRADE (RR={rr_val:.1f} < {min_rr_actual:.1f})"
             else:
                 entry = current_price
                 sl = 0; sl_pct = 0; rr_val = 0
                 tp = {"TP1":0,"TP2":0,"TP3":0,"TP4_MOON":0}
                 order_type = "NONE"
-                mode = "NO TRADE (No Bearish OB)"
+
+
+                mode = "NO TRADE (OB tidak konfirmasi HTF+LTF)"
 
         elif htf_bias in ("BULLISH","BEARISH"):
             # GC/DC blocked counter-trend entry
@@ -1009,7 +1338,7 @@ class TechnicalEngine:
             entry      = current_price
             sl         = 0; sl_pct = 0; rr_val = 0
             tp         = {"TP1":0,"TP2":0,"TP3":0,"TP4_MOON":0}
-            mode       = "NO TRADE"
+            mode       = "MARKET"
             order_type = "NONE"
 
         return {
@@ -1031,6 +1360,7 @@ class TechnicalEngine:
                 "timeframe":  mtf,
                 "structure":  mtf_structure,
                 "fvg":        mtf_fvg,
+                "ob":         mtf_ob,
                 "liquidity":  mtf_liquidity,
                 "bull":       mtf_bull,
                 "bear":       mtf_bear,

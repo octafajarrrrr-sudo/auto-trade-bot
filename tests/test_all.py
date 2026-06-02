@@ -155,6 +155,18 @@ try:
             "ob": {"has_bull_setup": True, "has_bear_setup": False},
         },
         "ltf": {"bull_confirm": True, "bear_confirm": False},
+        "momentum": {
+            "bull_score": 2.0,
+            "bull_details": {"adx": 30.0, "roc": 5.0, "vol_mult": 2.0},
+            "bear_score": 0.0,
+            "bear_details": {"adx": 10.0, "roc": 0.0, "vol_mult": 1.0},
+        },
+        "divergence": {
+            "bull_htf": True,
+            "bull_ltf": False,
+            "bear_htf": False,
+            "bear_ltf": False,
+        },
     }
     dummy_fund = {"mcap": 1e9, "fdv": 1.2e9}
     dummy_ticker = {"price": 100, "vol": 5e7, "change": 5.0, "btc_change": 2.0}

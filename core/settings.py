@@ -26,6 +26,7 @@ DEFAULTS = {
     "margin_value":       5.0,
     "leverage":           5,
     "tp_partial":         "TP1",
+    "max_holding_hours":  48,
 }
 
 # In-memory cache — hindari baca file JSON setiap panggilan get()
@@ -68,33 +69,43 @@ def reset():
     return _cache.copy()
 
 def summary() -> str:
-    cfg     = load()
-    at_on   = cfg.get("auto_trade_enabled", False)
+    cfg  = load()
+    at_on = cfg.get("auto_trade_enabled", False)
     at_icon = "🟢 ON" if at_on else "🔴 OFF"
     m_type  = cfg.get("margin_type", "percentage")
     m_val   = cfg.get("margin_value", 5.0)
-    margin_disp = f"{m_val}%" if m_type == "percentage" else f"${m_val} USD"
-    tp_p    = cfg.get("tp_partial", "TP1")
+    margin_disp = f"{m_val}%" if m_type == "percentage" else f"${float(m_val):.0f} USD"
     lev     = cfg.get("leverage", 5)
-    _MAX_SCORE = 14
+    mm      = cfg.get("margin_mode", "cross").capitalize()
+    tp_p    = cfg.get("tp_partial", "TP1")
+    tp_labels = {
+        "TP1":      "Partial — 50%@TP1 + 50%@TP2",
+        "TP2":      "Partial — 50%@TP2 (sisa manual)",
+        "FULL_TP1": "Full — 100%@TP1",
+        "FULL_TP2": "Full — 100%@TP2",
+        "NONE":     "Manual Exit",
+    }
+    tp_label = tp_labels.get(tp_p, tp_p)
+    mode_cap = cfg["mode"].capitalize()
+    tf_line  = f"`{cfg['tf_bias']}` / `{cfg['tf_structure']}` / `{cfg['tf_entry']}`"
     return (
-        f"⚙️ *Bot Settings*\n\n"
-        f"Mode         : `{cfg['mode']}`\n"
-        f"Min MCap     : `${cfg['min_mcap_usd']/1e6:.0f}M`\n"
-        f"High Score   : `≥{cfg['min_score']}` (trade eligible)\n"
-        f"Mod Score    : `≥{cfg.get('mod_score', 6)}` (hanya /analyze)\n"
-        f"Top N Sinyal : `{cfg['top_n_signals']}`\n"
-        f"Max Posisi Terbuka: `{cfg.get('max_open_positions', 3)}`\n"
-        f"Auto-Scan    : `setiap {cfg['scan_interval_h']} jam`\n"
-        f"Timeframes   :\n"
-        f"  Regime  → `{cfg['tf_regime']}`\n"
-        f"  Bias    → `{cfg['tf_bias']}`\n"
-        f"  Struktur→ `{cfg['tf_structure']}`\n"
-        f"  Entry   → `{cfg['tf_entry']}`\n"
-        f"Max Koin/Scan: `{cfg['max_results']}`\n\n"
-        f"⚡ *Auto Trade*\n"
-        f"Status       : {at_icon}\n"
-        f"Margin       : `{margin_disp}` ({m_type})\n"
-        f"Leverage     : `{lev}x`\n"
-        f"TP Partial   : `{tp_p}`"
+        f"⚙️ *Bot Settings*\n"
+        f"━━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 *Scan & Filter*\n"
+        f"Mode       : `{mode_cap}`\n"
+        f"Timeframe  : {tf_line}\n"
+        f"Regime TF  : `{cfg['tf_regime']}`\n"
+        f"Min MCap   : `${cfg['min_mcap_usd']/1e6:.0f}M`\n"
+        f"Score      : `≥{cfg['min_score']}` trade · `≥{cfg.get('mod_score',6)}` analisa\n"
+        f"Top N      : `{cfg['top_n_signals']}` sinyal · Max `{cfg['max_results']}` koin\n"
+        f"Interval   : `{cfg['scan_interval_h']} jam`\n"
+        f"\n"
+        f"🎯 *Manajemen Posisi*\n"
+        f"Max Posisi : `{cfg.get('max_open_positions', 3)}`\n"
+        f"\n"
+        f"⚡ *Auto Trade*  {at_icon}\n"
+        f"Margin     : `{margin_disp}`  ({m_type})\n"
+        f"Leverage   : `{lev}x`  |  Mode: `{mm}`\n"
+        f"TP Mode    : `{tp_label}`\n"
+        f"Max Hold   : `{cfg.get('max_holding_hours', 48)} jam`"
     )

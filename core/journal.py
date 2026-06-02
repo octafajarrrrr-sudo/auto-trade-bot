@@ -279,6 +279,32 @@ def get_full_stats() -> dict:
             "running_positions": running,
         }
 
+def get_daily_stats() -> dict:
+    """Ambil statistik performa untuk hari ini (UTC)."""
+    today_prefix = datetime.now(timezone.utc).isoformat()[:10]  # YYYY-MM-DD
+    
+    with _conn() as c:
+        rows = c.execute("""
+            SELECT status, pnl_pct FROM signals
+            WHERE status NOT IN ('RUNNING','CANCELLED') 
+              AND exit_ts LIKE ?
+        """, (f"{today_prefix}%",)).fetchall()
+
+    all_closed = len(rows)
+    wins   = [r[1] for r in rows if r[0].startswith("WIN") and r[1]]
+    losses = [abs(r[1]) for r in rows if r[0]=="LOSS" and r[1]]
+
+    winrate     = round(len(wins)/all_closed*100, 1) if all_closed else 0
+    total_pnl   = round(sum(r[1] for r in rows if r[1]), 2)
+    
+    return {
+        "date": today_prefix,
+        "total_closed": all_closed,
+        "wins": len(wins),
+        "losses": len(losses),
+        "winrate_pct": winrate,
+        "total_pnl_pct": total_pnl
+    }
 
 # Init on import
 init_db()

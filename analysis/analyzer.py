@@ -13,6 +13,8 @@ import aiohttp
 import asyncio
 import ccxt.async_support as ccxt
 import xml.etree.ElementTree as ET
+import numpy as np
+import pandas as pd
 from core.config import BINANCE_API_KEY, BINANCE_SECRET_KEY, CMC_API_KEY
 from analysis.technical import TechnicalEngine
 from data.defillama import get_full_defi_context, score_defi_confluence
@@ -21,7 +23,7 @@ from data.whale_tracker import get_whale_context, score_whale
 from core.journal import log_signal, log_scan_run
 from core.settings import get as cfg_get
 
-MAX_SCORE   = 14   # L1-L10 + L3 max 2 + L2 max 3
+MAX_SCORE   = 17   # L1-L12 + L3 max 2 + L2 max 3 + Momentum max 2 + Divergence max 1
 
 def get_high_thresh() -> int:
     return int(cfg_get("min_score") or 9)
@@ -64,6 +66,10 @@ class CryptoBiasAnalyzer:
         self.cmc_url = "https://pro-api.coinmarketcap.com/v1/cryptocurrency/quotes/latest"
         self.cmc_hdr = {"X-CMC_PRO_API_KEY": CMC_API_KEY, "Accept": "application/json"}
         self._session = None  # Shared aiohttp session
+        self._dxy_cache = None
+        self._dxy_cache_time = 0
+        self._btc_dom_cache = None
+        self._btc_dom_cache_time = 0
 
     async def _get_session(self):
         """Lazy-init shared aiohttp session untuk connection pooling."""
@@ -78,6 +84,120 @@ class CryptoBiasAnalyzer:
         if self._session and not self._session.closed:
             await self._session.close()
         await self.binance.close()
+
+    async def fetch_synthetic_dxy(self):
+        """
+        Calculate DXY synthetically using exchange rates from Frankfurter API.
+        Formula: DXY = 50.14348112 * EUR^0.576 * JPY^0.136 * GBP^0.119 * CAD^0.091 * SEK^0.042 * CHF^0.036
+        """
+        try:
+            session = await self._get_session()
+            import datetime
+            end_date = datetime.date.today()
+            start_date = end_date - datetime.timedelta(days=45)
+            
+            url = f"https://api.frankfurter.app/{start_date.strftime('%Y-%m-%d')}..{end_date.strftime('%Y-%m-%d')}?from=USD"
+            async with session.get(url, timeout=5) as r:
+                if r.status != 200:
+                    return None
+                data = await r.json()
+                
+            rates_dict = data.get("rates", {})
+            if not rates_dict:
+                return None
+                
+            dxy_history = []
+            sorted_dates = sorted(rates_dict.keys())
+            
+            for date_str in sorted_dates:
+                rates = rates_dict[date_str]
+                eur = rates.get("EUR")
+                jpy = rates.get("JPY")
+                gbp = rates.get("GBP")
+                cad = rates.get("CAD")
+                sek = rates.get("SEK")
+                chf = rates.get("CHF")
+                
+                if all(v is not None for v in [eur, jpy, gbp, cad, sek, chf]):
+                    dxy = 50.14348112 * (eur**0.576) * (jpy**0.136) * (gbp**0.119) * (cad**0.091) * (sek**0.042) * (chf**0.036)
+                    dxy_history.append((date_str, dxy))
+                    
+            if not dxy_history:
+                return None
+                
+            latest_date, current_dxy = dxy_history[-1]
+            
+            dxy_values = [x[1] for x in dxy_history]
+            if len(dxy_values) >= 20:
+                sma = np.mean(dxy_values[-20:])
+                std = np.std(dxy_values[-20:])
+                upper_band = sma + 1.5 * std
+            else:
+                sma = np.mean(dxy_values)
+                upper_band = sma * 1.01
+                
+            dxy_5d_ago = dxy_values[-5] if len(dxy_values) >= 5 else dxy_values[0]
+            change_5d = (current_dxy - dxy_5d_ago) / dxy_5d_ago * 100
+            
+            is_breakout = (current_dxy > upper_band) or (change_5d > 2.0)
+            
+            return {
+                "current_dxy": current_dxy,
+                "upper_band": upper_band,
+                "change_5d": change_5d,
+                "is_breakout": is_breakout
+            }
+            
+        except Exception as e:
+            print(f"Error calculating synthetic DXY: {e}")
+            return None
+
+    async def fetch_btc_dominance(self):
+        """
+        Fetch BTC dominance and 24h change from CMC.
+        """
+        try:
+            session = await self._get_session()
+            url = "https://pro-api.coinmarketcap.com/v1/global-metrics/quotes/latest"
+            async with session.get(url, headers=self.cmc_hdr, timeout=5) as r:
+                if r.status == 200:
+                    data = await r.json()
+                    res = data.get("data", {})
+                    btc_dom = res.get("btc_dominance", 0.0)
+                    btc_dom_24h_change = res.get("btc_dominance_24h_percentage_change", 0.0)
+                    return {
+                        "btc_dominance": btc_dom,
+                        "btc_dominance_24h_change": btc_dom_24h_change
+                    }
+        except Exception as e:
+            print(f"Error fetching BTC dominance: {e}")
+        return {"btc_dominance": 0.0, "btc_dominance_24h_change": 0.0}
+
+    async def get_dxy_status(self):
+        import time
+        now = time.time()
+        if self._dxy_cache is None or (now - self._dxy_cache_time) > 900:
+            res = await self.fetch_synthetic_dxy()
+            if res:
+                self._dxy_cache = res
+                self._dxy_cache_time = now
+            else:
+                if self._dxy_cache is None:
+                    return {"current_dxy": 0.0, "upper_band": 0.0, "change_5d": 0.0, "is_breakout": False}
+        return self._dxy_cache
+
+    async def get_btc_dom_status(self):
+        import time
+        now = time.time()
+        if self._btc_dom_cache is None or (now - self._btc_dom_cache_time) > 900:
+            res = await self.fetch_btc_dominance()
+            if res and res["btc_dominance"] > 0:
+                self._btc_dom_cache = res
+                self._btc_dom_cache_time = now
+            else:
+                if self._btc_dom_cache is None:
+                    return {"btc_dominance": 0.0, "btc_dominance_24h_change": 0.0}
+        return self._btc_dom_cache
 
     # ── Data providers ────────────────────────────────────────────────────
 
@@ -122,10 +242,12 @@ class CryptoBiasAnalyzer:
 
     def _compute_score(self, direction: str, tech: dict, fund: dict,
                        ticker: dict, defi_ctx: dict,
-                       pre_sent_score: int = 0, pre_whale_score: int = 0) -> tuple[int, dict]:
+                       pre_sent_score: int = 0, pre_whale_score: int = 0,
+                       dxy_breakout: bool = False, btc_dom_change: float = 0.0) -> tuple[float, dict]:
         """
-        Hitung skor 14-poin untuk satu arah (BULLISH atau BEARISH).
-        L1-L10: Regime, Structure, EMA, Elliott, LTF, Fund, DeFi, Sentiment, Whale, GC/DC
+        Hitung skor 17-poin untuk satu arah (BULLISH atau BEARISH).
+        L1-L12: Regime, Structure, EMA, Elliott, LTF, Fund, DeFi, Sentiment, Whale, GC/DC, Momentum, Divergence
+        L13: Intermarket Downgrade (LONG only)
         Return: (total_score, breakdown_dict)
         """
         is_long = direction == "BULLISH"
@@ -228,7 +350,7 @@ class CryptoBiasAnalyzer:
             # vol: spot quoteVolume (USD) — proxy yang cukup untuk MCap ratio
             raw_vol  = float(ticker.get("vol") or ticker.get("quoteVolume") or 0)
             vol_mcap = (raw_vol / mcap * 100) if mcap > 0 else 0
-            rs_diff  = ticker["change"] - ticker["btc_change"]
+            rs_diff  = float(ticker.get("change") or 0) - float(ticker.get("btc_change") or 0)
 
             if is_long:
                 conds = [fdv_r < 1.5, vol_mcap > 3, rs_diff > 0]
@@ -263,7 +385,32 @@ class CryptoBiasAnalyzer:
             l10 = 0
         bd["L10_gc_dc"] = l10
 
-        total = l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8 + l9 + l10
+        # ── L11: Momentum Scanner (0-2) ───────────────────────────────
+        mom_data = tech.get("momentum", {})
+        if is_long:
+            l11 = float(mom_data.get("bull_score", 0.0))
+        else:
+            l11 = float(mom_data.get("bear_score", 0.0))
+        l11 = max(0.0, min(2.0, l11))
+        bd["L11_momentum"] = l11
+
+        # ── L12: Divergence Detector (0-1) ────────────────────────────
+        div_data = tech.get("divergence", {})
+        if is_long:
+            l12 = 1 if (div_data.get("bull_htf") or div_data.get("bull_ltf")) else 0
+        else:
+            l12 = 1 if (div_data.get("bear_htf") or div_data.get("bear_ltf")) else 0
+        bd["L12_divergence"] = l12
+
+        # ── L13: Intermarket Analysis (-2 for LONG only) ──────────────
+        penalty = 0
+        if is_long:
+            if dxy_breakout or btc_dom_change > 1.0:
+                penalty = 2
+        bd["L13_intermarket"] = -penalty
+
+        total = l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8 + l9 + l10 + l11 + l12 - penalty
+        total = max(0.0, round(total, 2))
         return total, bd
 
     # ── Main analysis ──────────────────────────────────────────────────
@@ -275,14 +422,14 @@ class CryptoBiasAnalyzer:
         htf = tech["htf"]
         ema = htf["ema"]
         price  = ticker["price"]
-        change = ticker["change"]
-        rs     = change - ticker["btc_change"]
+        change = float(ticker.get("change") or 0)
+        rs     = change - float(ticker.get("btc_change") or 0)
         mcap   = float(fund.get("mcap") or 0)/1e6 if fund else 0.0
         is_long = "LONG" in final_dir
         dir_str = "LONG" if is_long else "SHORT"
         regime  = tech.get("regime", {}).get("regime_btc", "?")
         bd = active_bd
-        filled  = min(final_score, MAX_SCORE)
+        filled  = int(min(final_score, MAX_SCORE))
         bar     = "=" * filled + "-" * (MAX_SCORE - filled)
         ob     = htf.get('ob', {})
         gc_dc  = htf.get('gc_dc', {})
@@ -306,11 +453,12 @@ class CryptoBiasAnalyzer:
             f"H4 Str : {htf['structure']['structure']}",
             f"EMA    : {ema.get('trend','?')}",
             f"GC/DC  : {gc_dc.get('cross','N/A')}",
-            f"OB     : Bull={'✅' if ob.get('has_bull_setup') else '❌'} Bear={'✅' if ob.get('has_bear_setup') else '❌'}",
+            f"OB     : 🟢 Bull={'✅ ada' if ob.get('has_bull_setup') else '❌'} | 🔴 Bear={'✅ ada' if ob.get('has_bear_setup') else '❌'}",
             "-" * 34,
             f"Score  : {final_score}/{MAX_SCORE} [{bar}]",
             f"L1:{bd.get('L1_regime',0)} L2:{bd.get('L2_structure',0)} L3:{bd.get('L3_ema',0)} L4:{bd.get('L4_elliott',0)} L5:{bd.get('L5_ltf',0)}",
             f"L6:{bd.get('L6_fundamental',0)} L7:{bd.get('L7_defi',0)} L8:{bd.get('L8_sentiment',0)} L9:{bd.get('L9_whale',0)} L10:{bd.get('L10_gc_dc',0)}",
+            f"L11_mom:{bd.get('L11_momentum',0.0)} L12_div:{bd.get('L12_divergence',0)} L13_inter:{bd.get('L13_intermarket',0)}",
             "=" * 34,
         ]
         return "\n".join(lines)
@@ -362,12 +510,20 @@ class CryptoBiasAnalyzer:
         bull_whale, _ = await score_whale(symbol, "BULLISH", whale_ctx)
         bear_whale, _ = await score_whale(symbol, "BEARISH", whale_ctx)
 
+        # ── Intermarket context ───────────────────────────────────────
+        dxy_status = await self.get_dxy_status()
+        btc_dom_status = await self.get_btc_dom_status()
+        dxy_breakout = dxy_status.get("is_breakout", False)
+        btc_dom_change = btc_dom_status.get("btc_dominance_24h_change", 0.0)
+
         # ── Score per direction ────────────────────────────────────────
         long_score,  long_bd  = self._compute_score(
-            "BULLISH", tech, fund, ticker, defi_ctx, bull_sent, bull_whale
+            "BULLISH", tech, fund, ticker, defi_ctx, bull_sent, bull_whale,
+            dxy_breakout=dxy_breakout, btc_dom_change=btc_dom_change
         )
         short_score, short_bd = self._compute_score(
-            "BEARISH", tech, fund, ticker, defi_ctx, bear_sent, bear_whale
+            "BEARISH", tech, fund, ticker, defi_ctx, bear_sent, bear_whale,
+            dxy_breakout=dxy_breakout, btc_dom_change=btc_dom_change
         )
 
         # ── Determine final direction ──────────────────────────────────
@@ -408,8 +564,8 @@ class CryptoBiasAnalyzer:
 
         # ── Snapshot metrics ───────────────────────────────────────────
         price      = ticker["price"]
-        change     = ticker["change"]
-        btc_change = ticker["btc_change"]
+        change     = float(ticker.get("change") or 0)
+        btc_change = float(ticker.get("btc_change") or 0)
         rs_diff    = change - btc_change
         mcap       = float(fund.get("mcap") or 0) if fund else 0.0
         fdv        = float(fund.get("fdv")  or mcap) if fund else 0.0
@@ -443,6 +599,19 @@ class CryptoBiasAnalyzer:
         ltf       = tech["ltf"]
 
         regime_str  = f"{regime.get('regime_btc','?')} | Coin: {regime.get('regime_coin','?')}"
+
+        # ── Intermarket texts ──────────────────────────────────────────
+        dxy_text = f"{dxy_status.get('current_dxy',0.0):.2f} (BB Upper: {dxy_status.get('upper_band',0.0):.2f}, 5d Change: {dxy_status.get('change_5d',0.0):+.2f}%)"
+        if dxy_status.get("is_breakout"):
+            dxy_text += " ⚠️ BULLISH BREAKOUT"
+        else:
+            dxy_text += " ✅ STABLE"
+
+        btc_dom_text = f"{btc_dom_status.get('btc_dominance',0.0):.2f}% (24h Change: {btc_dom_status.get('btc_dominance_24h_change',0.0):+.2f}%)"
+        if btc_dom_status.get("btc_dominance_24h_change", 0.0) > 1.0:
+            btc_dom_text += " ⚠️ RISING SHARPLY"
+        else:
+            btc_dom_text += " ✅ NORMAL"
         elliott_str = f"{elliott.get('wave_position','?')} — {elliott.get('note','')}"
         ema_str     = (f"EMA20:{ema.get('ema20',0):.4f} "
                        f"EMA50:{ema.get('ema50',0):.4f} "
@@ -496,7 +665,7 @@ class CryptoBiasAnalyzer:
                 and "BLOCKED" not in e["entry_mode"]):
             tp = e["tp"]
             swing_info = (
-                f"\n📐 SL Distance: {e.get('sl_pct',0):.2f}% (max 3%)"
+                f"\n📐 SL Distance: {e.get('sl_pct',0):.2f}% (max 5%)"
                 f"\n📏 RR: {e.get('rr','N/A')} (min 1:2)"
             )
             exec_sec = f"""
@@ -527,6 +696,11 @@ R:R     : {e['rr']}"""
 ━━━ MARKET REGIME ━━━
 {regime_str}
 
+━━━ INTERMARKET STATUS ━━━
+💵 DXY Index: {dxy_text}
+📊 BTC Dom  : {btc_dom_text}
+⚠️ Downgrade: {'🚨 -2 points LONG penalty active' if active_bd.get('L13_intermarket',0) < 0 else '✅ None'}
+
 ━━━ TECHNICAL (ICT/SMC) ━━━
 📊 HTF ({tech['htf']['timeframe'].upper()}) — Bias
 Structure : {h_struct['structure']}
@@ -535,6 +709,8 @@ EMA       : {ema_str}
 EMA50 Bias: Price {ema.get('price_vs_ema50','?')} EMA50
 Wyckoff   : {wyckoff['phase']} [{wyckoff['position_in_range']}]
 Elliott   : {elliott_str}
+Momentum  : ADX={tech.get('momentum',{}).get('bull_details',{}).get('adx','?')} (ROC={tech.get('momentum',{}).get('bull_details',{}).get('roc','?')}% VolMult={tech.get('momentum',{}).get('bull_details',{}).get('vol_mult','?')})
+Divergence: 🔵 Bull (4h:{'YES' if tech.get('divergence',{}).get('bull_htf') else 'NO'}, 15m:{'YES' if tech.get('divergence',{}).get('bull_ltf') else 'NO'}) | 🔴 Bear (4h:{'YES' if tech.get('divergence',{}).get('bear_htf') else 'NO'}, 15m:{'YES' if tech.get('divergence',{}).get('bear_ltf') else 'NO'})
 HTF Bias  : {'🟢' if htf_bias=='BULLISH' else '🔴' if htf_bias=='BEARISH' else '⚪'} {htf_bias}
 
 🎯 LTF ({tech['ltf']['timeframe'].upper()}) — Entry
@@ -681,11 +857,19 @@ Invalidasi : Close di bawah ${ticker['low']:.5f}
         fund     = await self.get_fundamental_data(symbol)
         sent_ctx  = await get_full_sentiment(symbol)
         whale_ctx = await get_whale_context(symbol)
+        
+        # Intermarket context
+        dxy_status = await self.get_dxy_status()
+        btc_dom_status = await self.get_btc_dom_status()
+        dxy_breakout = dxy_status.get("is_breakout", False)
+        btc_dom_change = btc_dom_status.get("btc_dominance_24h_change", 0.0)
+
         dir_str = "BULLISH" if direction == "LONG" else "BEARISH"
         pre_sent, _ = await score_sentiment(symbol, dir_str, sent_ctx)
         pre_whale, _ = await score_whale(symbol, dir_str, whale_ctx)
         score, bd = self._compute_score(
-            dir_str, tech, fund, ticker, defi_ctx, pre_sent, pre_whale
+            dir_str, tech, fund, ticker, defi_ctx, pre_sent, pre_whale,
+            dxy_breakout=dxy_breakout, btc_dom_change=btc_dom_change
         )
 
         # Gate on HIGH_THRESH — main.py only enqueues HIGH conviction signals.

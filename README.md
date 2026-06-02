@@ -3,48 +3,43 @@
 
 ---
 
-## Cara Kerja (Workflow)
+## Cara Kerja (Workflow & Flowchart)
 
+Alur kerja (workflow) bot dirancang secara sistematis untuk menyaring seluruh market dan hanya mengeksekusi setup *high probability* berbasis Order Block (OB) dan konfirmasi Multi-Timeframe.
+
+```mermaid
+flowchart TD
+    A[BINANCE FUTURES\nScan Seluruh USDT Perpetual] --> B(Pre-Filter)
+    B -->|Volume & MCap Check| C[MULTI-TIMEFRAME ANALYSIS\nH4, H1, M15, 1D]
+    
+    C -->|Deteksi Trend, OB, FVG| D[UNIFIED SCORING\n14 Layer Konfirmasi]
+    
+    D --> E{Threshold Evaluasi}
+    E -->|Score >= 9| F[HIGH CONVICTION\nSiap Eksekusi]
+    E -->|Score 6-8| G[MODERATE\nSkip Auto, Cuma Info]
+    E -->|Score < 6| H[NO TRADE\nDibuang]
+    
+    F --> I[EXECUTION ENGINE\nauto_trader.py]
+    
+    I --> J[Order Placement]
+    J --> K(Entry: Market/Limit di Zona OB LTF)
+    J --> L(SL: Di Luar Batas OB + Buffer ATR)
+    J --> M(TP1: OB Berlawanan Terdekat - Min 2R)
+    
+    M --> N[TRADE MONITORING]
+    N --> O(Lacak Posisi Aktif)
+    N --> P(Bersihkan Limit Order Tertinggal jika SL/TP Kena)
 ```
-BINANCE FUTURES
-(fapi.binance.com)
-  │ Scan semua USDT Perpetual
-  │ Filter by volume → validasi MCap (CMC/CoinGecko)
-  ▼
-MULTI-TIMEFRAME ANALYSIS
-  H4  → Trend bias (structure, EMA 20/50/200, Elliott, Wyckoff)
-  H1  → Zone & pullback (structure, FVG, liquidity)
-  M15 → Entry trigger (OB Strength, FVG, sweep)
-  1D  → Regime context (BTC weekly EMA200)
-  ▼
-UNIFIED SCORING (14 poin direktional)
-  L1 Regime   (0-2)  BTC weekly EMA trend
-  L2 Structure (0-3) H4 BOS/CHoCH/HH+HL
-  L3 EMA       (0-2) Alignment EMA20/50/200
-  L4 Elliott   (0-1) Posisi dalam impulse wave
-  L5 LTF       (0-1) H1+M15 konfirmasi searah
-  L6 Fund      (0-1) FDV ratio, volume, RS vs BTC
-  L7 DeFi      (0-1) DefiLlama TVL, unlock, hacks
-  L8 Sentiment (0-1) Funding rate, LSR, taker, CMC
-  L9 Whale     (0-1) Transaksi paus, inflow/outflow
-  L10 GC/DC    (0-1) Golden Cross / Death Cross Bias
-  ▼
-THRESHOLD
-  >= 9  → HIGH CONVICTION → Eksekusi Otomatis & Signal Telegram
-   6-8  → MODERATE → hanya via /analyze
-  < 6   → NO TRADE → dibuang
-  ▼
-EXECUTION
-  Entry : Limit Order Presisi di Tepi Order Block (OB) LTF
-  SL    : max(ATR×1.5, 3% dari entry) atau batas luar OB
-  TP1   : +2R    | TP2 : +2.618R
-  TP3   : +3.618R| TP4 : +4.236R
-  ▼
-TELEGRAM      JOURNAL (SQLite)      DASHBOARD (Flask)
-  Kirim card    Log sinyal            Live monitoring
-  Paper trade   Track status          Auto price check
-  Auto-scan     Winrate stats         PnL realtime
-```
+
+### Penjelasan Flowchart Eksekusi:
+1. **Multi-Timeframe Analysis**: Bot memetakan struktur harga (HH/LL), Order Block (OB), Fair Value Gap (FVG), dan Liquidity Sweep dari H4 (Trend), H1 (Pullback), hingga M15 (Entry).
+2. **Unified Scoring**: Sinyal dievaluasi melawati 14 filter, termasuk Fundamental (DefiLlama), Sentimen Funding Rate, pergerakan Paus (Whale), hingga Golden Cross/Death Cross.
+3. **Smart Execution (Dynamic TP)**: 
+   - **Entry**: Bot akan menembak posisi secara presisi di area Order Block (OB) M15.
+   - **Stop Loss (SL)**: Disimpan secara aman di luar batas ekor (wick) OB ditambah buffer indikator ATR.
+   - **Take Profit (TP1) Dinamis**: Tidak lagi mematok RR 1:2 secara kaku. Jika Trade LONG, bot mencari **Bearish OB** (area resistance/supply) di atasnya. Jika Trade SHORT, bot mencari **Bullish OB** (area support/demand) di bawahnya. RR minimum tetap dijaga 1:2.
+   - **Take Profit Lanjutan (Moonbag)**: Sisa posisi dibiarkan berjalan menggunakan rasio Fibonacci 2.618R (TP2), 3.618R (TP3), hingga 4.236R (TP4).
+4. **Trade Monitoring**: Bot secara periodik melacak order (sinkronisasi posisi) di Binance, memastikan jika harga menyentuh SL atau TP, semua antrean (limit order) tersisa dibersihkan agar margin akun tidak tersangkut.
 
 ---
 

@@ -137,10 +137,10 @@ STEP 5: CONVICTION THRESHOLD
           │
           ▼
 STEP 6: EXECUTION PLAN (jika HIGH CONVICTION)
-  ├─ SL = max(ATR×2, price×5%) → pilih yang lebih kecil risikonya
-  ├─ Validasi RR: TP1 = 2R → jika tidak valid → NO TRADE
-  ├─ TP1=2R, TP2=2.618R, TP3=3.618R, TP4=4.236R
-  └─ Log ke journal.db
+  ├─ SL = Ditempatkan di luar batas OB (Order Block) + ATR
+  ├─ Validasi RR: TP1 = OB Berlawanan terdekat (Min RR 1:2)
+  ├─ TP1=Target OB (min 2R), TP2=2.618R, TP3=3.618R, TP4=4.236R
+  └─ Log ke journal.db & masuk ke execution engine (auto_trader.py)
           │
           ▼
 STEP 7: RANKING & OUTPUT (untuk auto-scan dan /scan)
@@ -317,9 +317,10 @@ crypto_bias_bot/
 ## TRADE MANAGEMENT RULES
 
 ```
-ENTRY:    Harga pasar saat sinyal HIGH CONVICTION muncul
-SL:       max(ATR×2, entry×5%) → pilih yang paling kecil risikonya
-TP1:      Entry + Risk×2.0    (2R — minimum target swing)
+ENTRY:    Harga pasar saat sinyal HIGH CONVICTION muncul (di OB LTF)
+SL:       Di luar zona OB + buffer ATR (max 5% risk)
+TP1:      Target OB berlawanan terdekat (LONG ke Bearish OB, SHORT ke Bullish OB)
+          *Minimum RR 1:2 (jika OB terlalu dekat, fallback ke 2R)
 TP2:      Entry + Risk×2.618  (Fibonacci 2.618 extension)
 TP3:      Entry + Risk×3.618  (Fibonacci 3.618 extension)
 TP4:      Entry + Risk×4.236  (Full extension — moon target)
