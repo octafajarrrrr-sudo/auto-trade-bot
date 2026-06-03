@@ -236,6 +236,14 @@ async def ob_monitor_loop(app):
                         logger.info(f"[OBMonitor] {symbol} volume rendah ({cur_vol:.0f} < avg {avg_vol*0.8:.0f}), skip")
                         continue
 
+                # P1-04: LONG Limit Momentum Check
+                if action == "limit" and zone["direction"] == "LONG" and ohlcv and len(ohlcv) >= 2:
+                    last_completed_candle = ohlcv[-2]
+                    l_open, l_close = last_completed_candle[1], last_completed_candle[4]
+                    if l_close >= l_open:
+                        logger.info(f"[OBMonitor] {symbol} skip LONG limit: last 15m candle not bearish")
+                        continue
+
                 # Tambahan: funding rate filter
                 try:
                     funding = ex.fetch_funding_rate(sf)
