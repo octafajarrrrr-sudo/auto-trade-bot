@@ -446,7 +446,7 @@ class CryptoBiasAnalyzer:
             f"ORDER  : {ot}",
             f"ENTRY  : ${e['entry']:.5f}",
             f"SL     : ${e['sl']:.5f} ({e.get('sl_pct',0):.2f}%)",
-            f"TP1(2R): ${tp['TP1']:.5f}",
+            f"TP1 ({((tp['TP1']-e['entry'])/(e['entry']-e['sl'])) if is_long else ((e['entry']-tp['TP1'])/(e['sl']-e['entry'])):.1f}R): ${tp['TP1']:.5f}",
             f"TP2    : ${tp['TP2']:.5f}",
             f"TP3    : ${tp['TP3']:.5f}",
             f"RR     : {e.get('rr','N/A')}",
@@ -670,13 +670,14 @@ class CryptoBiasAnalyzer:
                 f"\n📐 SL Distance: {e.get('sl_pct',0):.2f}% (max 5%)"
                 f"\n📏 RR: {e.get('rr','N/A')} (min 1:2)"
             )
+            tp1_r = (tp["TP1"] - e["entry"]) / (e["entry"] - e["sl"]) if is_long else (e["entry"] - tp["TP1"]) / (e["sl"] - e["entry"])
             exec_sec = f"""
 ━━━ EXECUTION PLAN ━━━
 
 Mode    : {e['entry_mode']}
 Entry   : ${e['entry']:.5f}
 SL      : ${e['sl']:.5f} ({e.get('sl_pct',0):.2f}%)
-TP1 (2R): ${tp['TP1']:.5f}
+TP1 ({tp1_r:.1f}R): ${tp['TP1']:.5f}
 TP2 (2.618R): ${tp['TP2']:.5f}
 TP3 (3.618R): ${tp['TP3']:.5f}
 TP4 (4.236R): ${tp['TP4_MOON']:.5f}
