@@ -1058,6 +1058,13 @@ class TechnicalEngine:
         htf_ob        = self.detect_order_blocks(df_htf)
         htf_gc_dc     = self.detect_golden_death_cross(df_htf)
 
+        # ── LTF (M15) — Entry Trigger ─────────────────────────────────
+        ltf_structure    = self.detect_structure(df_ltf, lookback=3)
+        ltf_displacement = self.detect_displacement(df_ltf)
+        ltf_fvg          = self.detect_fvg(df_ltf)
+        ltf_ob           = self.detect_order_blocks(df_ltf)
+        ltf_liquidity    = self.detect_liquidity_sweep(df_ltf)
+
         # ── Momentum & Divergence (Phase 2) ─────────────────────────────
         htf_momentum_bull, htf_mom_details_bull = self.get_momentum_score(df_htf, "BULLISH")
         htf_momentum_bear, htf_mom_details_bear = self.get_momentum_score(df_htf, "BEARISH")
@@ -1073,13 +1080,6 @@ class TechnicalEngine:
         mtf_fvg       = self.detect_fvg(df_mtf)
         mtf_liquidity = self.detect_liquidity_sweep(df_mtf)
         mtf_ob        = self.detect_order_blocks(df_mtf)
-
-        # ── LTF (M15) — Entry Trigger ─────────────────────────────────
-        ltf_structure    = self.detect_structure(df_ltf, lookback=3)
-        ltf_displacement = self.detect_displacement(df_ltf)
-        ltf_fvg          = self.detect_fvg(df_ltf)
-        ltf_ob           = self.detect_order_blocks(df_ltf)
-        ltf_liquidity    = self.detect_liquidity_sweep(df_ltf)
 
         # ── Market Regime (1D) ─────────────────────────────────────────
         # Sudah di-fetch bersamaan dengan OHLCV via asyncio.gather di atas
