@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 # ── Shared Resources ─────────────────────────────────────────────────────────
 signal_queue = asyncio.Queue()
+sync_lock = asyncio.Lock()
 _scanner_analyzer = None
 _eval_analyzer = None
 
@@ -227,10 +228,11 @@ async def execution_loop(app):
             try:
                 if auto_trade_on:
                     from execution.auto_trader import sync_auto_trades
-                    loop = asyncio.get_running_loop()
-                    sync_res = await loop.run_in_executor(None, sync_auto_trades)
-                    if sync_res.get("closed", 0) > 0:
-                        logger.info(f"AutoTrade Sync: {sync_res['closed']} posisi tertutup otomatis (SL/TP).")
+                    async with sync_lock:
+                        loop = asyncio.get_running_loop()
+                        sync_res = await loop.run_in_executor(None, sync_auto_trades)
+                        if sync_res.get("closed", 0) > 0:
+                            logger.info(f"AutoTrade Sync: {sync_res['closed']} posisi tertutup otomatis (SL/TP).")
                 else:
                     with paper_conn() as conn:
                         open_syms = [
@@ -492,17 +494,6 @@ async def daily_reset_loop(app):
 # POST INIT / POST SHUTDOWN
 # ══════════════════════════════════════════════════════════════════════════════
 
-async def sync_loop():
-    """Sinkronisasi DB dengan posisi real Binance setiap 5 menit."""
-    while True:
-        try:
-            result = sync_auto_trades()
-            if result.get("closed", 0) > 0:
-                logger.info(f"[Sync] {result['closed']} trade(s) diclose otomatis dari Binance.")
-        except Exception as e:
-            logger.error(f"[Sync] Error: {e}")
-        await asyncio.sleep(60)  # setiap 5 menit
-
 async def post_init(app):
     """Jadwalkan background tasks setelah bot siap."""
     await bot.post_init(app)                  # daftarkan command bot
@@ -516,7 +507,6 @@ async def post_init(app):
         logger.info("✅ OB Monitor loop started")
     except Exception as _e:
         logger.warning(f"OB Monitor start error: {_e}")
-    app.create_task(sync_loop())
 
     from core.settings import get as _cfg_get
     at_on  = _cfg_get("auto_trade_enabled")
