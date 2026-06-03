@@ -1244,26 +1244,28 @@ class TechnicalEngine:
                 entry = current_price
                 order_type = f"MARKET (OB STR:{ob['strength']})"
                 
-                sl_atr = entry - (atr * 1.5)
-                sl_cap = entry * (1 - MAX_SL_PCT)
-                sl     = max(sl_atr, sl_cap)
-                sl     = min(sl, ob["ob_low"] - atr * 0.3)
-                sl     = max(sl, entry * (1 - MAX_SL_PCT))
-                
-                risk   = entry - sl
-                if risk <= 0: risk = entry * MAX_SL_PCT
-                sl_pct = round(risk / entry * 100, 2)
-                min_rr_actual = MIN_RR + (0.5 if htf_gc_dc["bull_bias"] else 0) - (0.3 if mtf_bull_bonus else 0)
-                # Cari nearest Bearish OB di atas entry sebagai target TP1
-                _opp_ob_price = None
-                for _src_ob in (ltf_ob, mtf_ob, htf_ob):
-                    _bear_ob = _src_ob.get("nearest_bear")
-                    if _bear_ob and _bear_ob["ob_low"] > entry:
-                        _opp_ob_price = _bear_ob["ob_low"]
-                        break
-                tp     = self.calc_fibonacci_tp(entry, sl, "LONG", opposing_ob_price=_opp_ob_price)
-                rr_val = (tp["TP1"] - entry) / risk if risk > 0 else 0
-                mode   = f"LONG ({order_type})" if rr_val >= min_rr_actual else f"NO TRADE (RR={rr_val:.1f} < {min_rr_actual:.1f})"
+                sl_required = ob["ob_low"] - atr * 0.3
+                if (entry - sl_required) / entry > MAX_SL_PCT:
+                    mode = "NO TRADE (SL too wide for OB structure)"
+                    # Early exit from this branch to skip trade
+                    sl = sl_required; sl_pct = round((entry - sl)/entry*100, 2); rr_val = 0
+                    tp = {"TP1":0,"TP2":0,"TP3":0,"TP4_MOON":0}
+                else:
+                    sl = sl_required
+                    risk   = entry - sl
+                    if risk <= 0: risk = entry * MAX_SL_PCT
+                    sl_pct = round(risk / entry * 100, 2)
+                    min_rr_actual = MIN_RR + (0.5 if htf_gc_dc["bull_bias"] else 0) - (0.3 if mtf_bull_bonus else 0)
+                    # Cari nearest Bearish OB di atas entry sebagai target TP1
+                    _opp_ob_price = None
+                    for _src_ob in (ltf_ob, mtf_ob, htf_ob):
+                        _bear_ob = _src_ob.get("nearest_bear")
+                        if _bear_ob and _bear_ob["ob_low"] > entry:
+                            _opp_ob_price = _bear_ob["ob_low"]
+                            break
+                    tp     = self.calc_fibonacci_tp(entry, sl, "LONG", opposing_ob_price=_opp_ob_price)
+                    rr_val = (tp["TP1"] - entry) / risk if risk > 0 else 0
+                    mode   = f"LONG ({order_type})" if rr_val >= min_rr_actual else f"NO TRADE (RR={rr_val:.1f} < {min_rr_actual:.1f})"
             else:
                 entry = current_price
                 sl = 0; sl_pct = 0; rr_val = 0
@@ -1300,26 +1302,28 @@ class TechnicalEngine:
                 entry = current_price
                 order_type = f"MARKET (OB STR:{ob['strength']})"
                 
-                sl_atr = entry + (atr * 1.5)
-                sl_cap = entry * (1 + MAX_SL_PCT)
-                sl     = min(sl_atr, sl_cap)
-                sl     = max(sl, ob["ob_high"] + atr * 0.3)
-                sl     = min(sl, entry * (1 + MAX_SL_PCT))
-                
-                risk   = sl - entry
-                if risk <= 0: risk = entry * MAX_SL_PCT
-                sl_pct = round(risk / entry * 100, 2)
-                min_rr_actual = MIN_RR + (0.5 if htf_gc_dc["bear_bias"] else 0) - (0.3 if mtf_bear_bonus else 0)
-                # Cari nearest Bullish OB di bawah entry sebagai target TP1
-                _opp_ob_price = None
-                for _src_ob in (ltf_ob, mtf_ob, htf_ob):
-                    _bull_ob = _src_ob.get("nearest_bull")
-                    if _bull_ob and _bull_ob["ob_high"] < entry:
-                        _opp_ob_price = _bull_ob["ob_high"]
-                        break
-                tp     = self.calc_fibonacci_tp(entry, sl, "SHORT", opposing_ob_price=_opp_ob_price)
-                rr_val = (entry - tp["TP1"]) / risk if risk > 0 else 0
-                mode   = f"SHORT ({order_type})" if rr_val >= min_rr_actual else f"NO TRADE (RR={rr_val:.1f} < {min_rr_actual:.1f})"
+                sl_required = ob["ob_high"] + atr * 0.3
+                if (sl_required - entry) / entry > MAX_SL_PCT:
+                    mode = "NO TRADE (SL too wide for OB structure)"
+                    # Early exit from this branch to skip trade
+                    sl = sl_required; sl_pct = round((sl - entry)/entry*100, 2); rr_val = 0
+                    tp = {"TP1":0,"TP2":0,"TP3":0,"TP4_MOON":0}
+                else:
+                    sl = sl_required
+                    risk   = sl - entry
+                    if risk <= 0: risk = entry * MAX_SL_PCT
+                    sl_pct = round(risk / entry * 100, 2)
+                    min_rr_actual = MIN_RR + (0.5 if htf_gc_dc["bear_bias"] else 0) - (0.3 if mtf_bear_bonus else 0)
+                    # Cari nearest Bullish OB di bawah entry sebagai target TP1
+                    _opp_ob_price = None
+                    for _src_ob in (ltf_ob, mtf_ob, htf_ob):
+                        _bull_ob = _src_ob.get("nearest_bull")
+                        if _bull_ob and _bull_ob["ob_high"] < entry:
+                            _opp_ob_price = _bull_ob["ob_high"]
+                            break
+                    tp     = self.calc_fibonacci_tp(entry, sl, "SHORT", opposing_ob_price=_opp_ob_price)
+                    rr_val = (entry - tp["TP1"]) / risk if risk > 0 else 0
+                    mode   = f"SHORT ({order_type})" if rr_val >= min_rr_actual else f"NO TRADE (RR={rr_val:.1f} < {min_rr_actual:.1f})"
             else:
                 entry = current_price
                 sl = 0; sl_pct = 0; rr_val = 0
