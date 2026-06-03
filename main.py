@@ -116,7 +116,12 @@ async def scanner_loop(app):
                 if not res:
                     continue
 
-                report, bias, score, ticker, tech, fund, bd = res
+                try:
+                    report, bias, score, ticker, tech, fund, bd = res
+                except ValueError:
+                    # Fallback to legacy 3-tuple handling
+                    report, bias, score = res[:3]
+                    ticker, tech, fund, bd = None, {}, {}, {}
                 if bias != "SKIP" and score >= min_score:
                     signal_list.append(
                         (score, sym, bias, report, ticker, tech, fund, bd)
