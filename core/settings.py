@@ -19,6 +19,7 @@ DEFAULTS = {
     "max_results":     100,
     "mode":            "intraday",
     "scoring_mode":    "intraday",
+    "trade_mode":      "paper",
 
     # ── Auto Trade ───────────────────────────────────────────────
     "auto_trade_enabled": False,

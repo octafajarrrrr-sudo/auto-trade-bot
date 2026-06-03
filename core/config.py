@@ -38,7 +38,17 @@ TELEGRAM_CHAT_ID   = os.getenv("TELEGRAM_CHAT_ID", "")
 # ── TRADE MODE ────────────────────────────────────────────────────────────────
 # "paper" → simulasi paper trade (default, aman)
 # "live"  → eksekusi order nyata ke Binance Futures
-TRADE_MODE = __import__("core.settings", fromlist=["load"]).load().get("trade_mode", "paper")
+def _get_trade_mode():
+    try:
+        from core.settings import load as cfg_load
+        s = cfg_load()
+        if "trade_mode" in s:
+            return s["trade_mode"]
+    except Exception:
+        pass
+    return os.getenv("TRADE_MODE", "paper")
+
+TRADE_MODE = _get_trade_mode()
 
 
 # ── DEFILLAMA ────────────────────────────────────────────────────────────────

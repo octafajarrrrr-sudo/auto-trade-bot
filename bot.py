@@ -406,6 +406,23 @@ async def cmd_backtest(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         await update.message.reply_text(f"❌ {e}")
 
+async def cmd_setmode_trade(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ok(update): return await deny(update)
+    if not ctx.args:
+        return await update.message.reply_text("Format: `/setmode_trade paper` atau `/setmode_trade live`", parse_mode="Markdown")
+    
+    mode = ctx.args[0].lower()
+    if mode == "paper":
+        set_val("trade_mode", "paper")
+        # In live mode, auto_trade_enabled is usually true. In paper mode, it's irrelevant but let's be safe.
+        await update.message.reply_text("✅ Trade mode set to *PAPER*.", parse_mode="Markdown")
+    elif mode == "live":
+        ctx.user_data["pending_live_mode"] = True
+        await update.message.reply_text("⚠️ *WARNING:* Switch to LIVE trading with REAL MONEY?\nReply `CONFIRM` to proceed.", parse_mode="Markdown")
+    else:
+        await update.message.reply_text("❌ Mode tidak dikenal. Gunakan `live` atau `paper`.")
+
+
 async def cmd_closepapr(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not ok(update): return await deny(update)
     if len(ctx.args) < 2:
@@ -462,6 +479,15 @@ async def conv_entry(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def conv_receive(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """Terima text input dari user dan proses."""
     if not ok(update): return ConversationHandler.END
+    
+    # Handle CONFIRM for live mode (P1-08)
+    if ctx.user_data.get("pending_live_mode") and update.message.text.strip().upper() == "CONFIRM":
+        set_val("trade_mode", "live")
+        set_val("auto_trade_enabled", True)
+        ctx.user_data["pending_live_mode"] = False
+        await update.message.reply_text("🚀 *LIVE TRADING ENABLED.* Bot will now execute real orders.", parse_mode="Markdown")
+        return ConversationHandler.END
+
     action = ctx.user_data.get("conv_action", "")
     text   = update.message.text.strip()
     chat_id = update.effective_chat.id
@@ -1095,6 +1121,7 @@ async def post_init(app):
         BotCommand("backtest",  "Backtest: /backtest SOL"),
         BotCommand("portfolio", "Lihat heatmap portofolio"),
         BotCommand("closepapr", "Tutup paper: /closepapr 3 98000"),
+        BotCommand("setmode_trade", "Toggle Paper/Live trade"),
         BotCommand("cancel",    "Batalkan input"),
     ])
 
@@ -1110,6 +1137,7 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("backtest", cmd_backtest))
     app.add_handler(CommandHandler("portfolio", cmd_portfolio))
     app.add_handler(CommandHandler("closepapr", cmd_closepapr))
+    app.add_handler(CommandHandler("setmode_trade", cmd_setmode_trade))
 
     # ConversationHandler HARUS di atas CallbackQueryHandler tanpa pattern.
     # Handler diperiksa berurutan — jika handle_callback masuk duluan,
