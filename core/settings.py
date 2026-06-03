@@ -8,8 +8,8 @@ SETTINGS_FILE = os.path.join(os.path.dirname(__file__), "settings.json")
 
 DEFAULTS = {
     "min_mcap_usd":    50_000_000,
-    "min_score":       9,
-    "mod_score":       6,
+    "min_score":       12,
+    "mod_score":       8,
     "scan_interval_h": 4,
     "top_n_signals":   2,
     "tf_bias":         "4h",

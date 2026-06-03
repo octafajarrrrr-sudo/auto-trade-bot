@@ -26,10 +26,10 @@ from core.settings import get as cfg_get
 MAX_SCORE   = 17   # L1-L12 + L3 max 2 + L2 max 3 + Momentum max 2 + Divergence max 1
 
 def get_high_thresh() -> int:
-    return int(cfg_get("min_score") or 9)
+    return int(cfg_get("min_score") or 12)
 
 def get_mod_thresh() -> int:
-    return int(cfg_get("mod_score") or 6)
+    return int(cfg_get("mod_score") or 8)
 
 
 class CryptoNewsScraper:

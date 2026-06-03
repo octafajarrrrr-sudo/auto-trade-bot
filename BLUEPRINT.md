@@ -59,10 +59,12 @@ TELEGRAM USER
 │  │ ticker   │  │ quotes   │  │ on-chain │  │   engine   │  │
 │  └──────────┘  └──────────┘  └──────────┘  └────────────┘  │
 │                                                              │
-│  UNIFIED SCORING ENGINE (12 pts max)                         │
-│  L1: Regime (0-2)  L2: Structure (0-3)  L3: EMA (0-2)       │
-│  L4: Elliott (0-1) L5: LTF Confirm (0-1)                    │
-│  L6: Fundamental (0-1) L7: DeFi (0-1) L8: Sentiment (0-1)  │
+UNIFIED SCORING ENGINE (17 pts max)
+L1: Regime (0-2)  L2: Structure (0-3)  L3: EMA (0-2)
+L4: Elliott (0-1) L5: LTF Confirm (0-1) L6: Fundamental (0-1)
+L7: DeFi (0-1) L8: Sentiment (0-1) L9: Whale (0-1) L10: GC/DC (0-1)
+L11: Momentum (0-2) L12: Divergence (0-1)
+
 └──────────────────────────────────────────────────────────────┘
        │                    │
        ▼                    ▼
@@ -119,7 +121,7 @@ STEP 3: HARD BLOCKERS
   └─ Technical confidence = LOW? → SKIP
           │
           ▼
-STEP 4: UNIFIED SCORING (12 pts max, per direction)
+STEP 4: UNIFIED SCORING (17 pts max, per direction)
   ├─ L1: Regime (BTC weekly EMA)          0-2 pts
   ├─ L2: HTF Structure (BOS/CHoCH)        0-3 pts
   ├─ L3: EMA Alignment (20/50/200)        0-2 pts
@@ -127,13 +129,17 @@ STEP 4: UNIFIED SCORING (12 pts max, per direction)
   ├─ L5: LTF Confirmation (4H FVG+disp)  0-1 pt
   ├─ L6: Fundamental (FDV, RS, vol/mcap)  0-1 pt
   ├─ L7: On-Chain DeFi (directional)      0-1 pt
-  └─ L8: Sentiment (funding, LSR, taker)  0-1 pt
+  ├─ L8: Sentiment (funding, LSR, taker)  0-1 pt
+  ├─ L9: Whale Activity                  0-1 pt
+  ├─ L10: GC/DC Score                    0-1 pt
+  ├─ L11: Momentum (ADX/ROC/Vol)         0-2 pts
+  └─ L12: Divergence (RSI/MACD)          0-1 pt
           │
           ▼
 STEP 5: CONVICTION THRESHOLD
-  ├─ Score ≥ 8 → HIGH CONVICTION (trade eligible)
-  ├─ Score 5-7 → MODERATE (reduced size, skip in auto-scan)
-  └─ Score < 5 → NO TRADE → SKIP
+  ├─ Score ≥ 12 → HIGH CONVICTION (trade eligible)
+  ├─ Score 8-11 → MODERATE (reduced size, skip in auto-scan)
+  └─ Score < 8 → NO TRADE → SKIP
           │
           ▼
 STEP 6: EXECUTION PLAN (jika HIGH CONVICTION)
@@ -336,9 +342,9 @@ PARTIAL EXIT: Disarankan ambil TP1 (50% posisi), sisanya ke TP2+
 ```
 Score  | Level           | Action
 -------|-----------------|---------------------------
-≥ 8    | HIGH CONVICTION | Trade + log + kirim Telegram
-5 - 7  | MODERATE        | Hanya tampil di /analyze, skip auto-scan
-< 5    | LOW / NO TRADE  | Skip sepenuhnya
+≥ 12   | HIGH CONVICTION | Trade + log + kirim Telegram
+8 - 11 | MODERATE        | Hanya tampil di /analyze, skip auto-scan
+< 8    | LOW / NO TRADE  | Skip sepenuhnya
 ```
 
 ---
