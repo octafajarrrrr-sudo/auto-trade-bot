@@ -754,7 +754,7 @@ class TechnicalEngine:
         closes = df["close"].values
         n      = len(closes)
 
-        if n < 205:
+        if n < 200:
             return {"cross": "NONE", "fresh": False, "fresh_gc": False, "fresh_dc": False,
                     "ema50": 0.0, "ema200": 0.0, "spread_pct": 0.0,
                     "bull_bias": False, "bear_bias": False, "score_bonus": 0}
