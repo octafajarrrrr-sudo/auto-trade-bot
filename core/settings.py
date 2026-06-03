@@ -24,6 +24,8 @@ DEFAULTS = {
     # ── Auto Trade ───────────────────────────────────────────────
     "auto_trade_enabled": False,
     "max_open_positions": 3,
+    "max_positions_per_sector": 1,
+    "correlation_threshold": 0.75,
     "margin_type":        "percentage",
     "margin_value":       5.0,
     "leverage":           5,
