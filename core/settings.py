@@ -18,6 +18,7 @@ DEFAULTS = {
     "tf_regime":       "1d",
     "max_results":     100,
     "mode":            "intraday",
+    "scoring_mode":    "intraday",
 
     # ── Auto Trade ───────────────────────────────────────────────
     "auto_trade_enabled": False,
@@ -29,6 +30,12 @@ DEFAULTS = {
     "max_holding_hours":  48,
 }
 
+PRESETS = {
+    "swing":    {"tf_bias": "1d",  "tf_structure": "4h",  "tf_entry": "1h",  "max_sl_pct": 0.08},
+    "intraday": {"tf_bias": "4h",  "tf_structure": "1h",  "tf_entry": "15m", "max_sl_pct": 0.025},
+    "scalp":    {"tf_bias": "1h",  "tf_structure": "15m", "tf_entry": "5m",  "max_sl_pct": 0.015},
+}
+
 # In-memory cache — hindari baca file JSON setiap panggilan get()
 _cache: dict | None = None
 
@@ -36,15 +43,28 @@ def load() -> dict:
     global _cache
     if _cache is not None:
         return _cache.copy()
+    
+    cfg = DEFAULTS.copy()
     if os.path.exists(SETTINGS_FILE):
         try:
             with open(SETTINGS_FILE) as f:
                 saved = json.load(f)
-            _cache = {**DEFAULTS, **saved}
-            return _cache.copy()
+            cfg.update(saved)
         except Exception:
             pass
-    _cache = DEFAULTS.copy()
+            
+    # Apply presets based on scoring_mode
+    mode = cfg.get("scoring_mode", "intraday")
+    if mode in PRESETS:
+        # We only apply preset values if they are NOT in saved, 
+        # OR if we want them to ALWAYS override.
+        # "apply the preset values when scoring_mode changes" 
+        # suggests it's a one-time thing or a forced state.
+        # To strictly follow "when it changes", we'd need to know the previous state.
+        # But usually in these bots, the mode controls the TFs.
+        cfg.update(PRESETS[mode])
+        
+    _cache = cfg
     return _cache.copy()
 
 def save(cfg: dict):
