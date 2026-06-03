@@ -511,8 +511,11 @@ class TechnicalEngine:
     # WYCKOFF PHASE
     # ──────────────────────────────────────────────────────────────────────
     def detect_wyckoff_phase(self, df) -> dict:
-        closes  = df["close"].values
         volumes = df["volume"].values
+        if len(volumes) < 100:
+            return {"phase": "INSUFFICIENT_DATA", "confidence": 0, "details": "Need at least 100 candles"}
+
+        closes  = df["close"].values
         highs   = df["high"].values
         lows    = df["low"].values
 

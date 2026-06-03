@@ -434,6 +434,7 @@ class CryptoBiasAnalyzer:
         ob     = htf.get('ob', {})
         gc_dc  = htf.get('gc_dc', {})
         ot     = e.get('order_type', 'MARKET')
+        wyckoff_pos = wyckoff.get('position_in_range', 'N/A')
         lines = [
             "=" * 34,
             f"SIGNAL: [{dir_str}] {symbol}",
@@ -454,6 +455,7 @@ class CryptoBiasAnalyzer:
             f"EMA    : {ema.get('trend','?')}",
             f"GC/DC  : {gc_dc.get('cross','N/A')}",
             f"OB     : 🟢 Bull={'✅ ada' if ob.get('has_bull_setup') else '❌'} | 🔴 Bear={'✅ ada' if ob.get('has_bear_setup') else '❌'}",
+            f"Wyckoff: {wyckoff['phase']} [{wyckoff_pos}]",
             "-" * 34,
             f"Score  : {final_score}/{MAX_SCORE} [{bar}]",
             f"L1:{bd.get('L1_regime',0)} L2:{bd.get('L2_structure',0)} L3:{bd.get('L3_ema',0)} L4:{bd.get('L4_elliott',0)} L5:{bd.get('L5_ltf',0)}",
@@ -707,7 +709,7 @@ Structure : {h_struct['structure']}
 BOS       : {h_struct['bos'] or 'Tidak ada BOS baru'}
 EMA       : {ema_str}
 EMA50 Bias: Price {ema.get('price_vs_ema50','?')} EMA50
-Wyckoff   : {wyckoff['phase']} [{wyckoff['position_in_range']}]
+Wyckoff   : {wyckoff['phase']} [{wyckoff.get('position_in_range', 'N/A')}]
 Elliott   : {elliott_str}
 Momentum  : ADX={tech.get('momentum',{}).get('bull_details',{}).get('adx','?')} (ROC={tech.get('momentum',{}).get('bull_details',{}).get('roc','?')}% VolMult={tech.get('momentum',{}).get('bull_details',{}).get('vol_mult','?')})
 Divergence: 🔵 Bull (4h:{'YES' if tech.get('divergence',{}).get('bull_htf') else 'NO'}, 15m:{'YES' if tech.get('divergence',{}).get('bull_ltf') else 'NO'}) | 🔴 Bear (4h:{'YES' if tech.get('divergence',{}).get('bear_htf') else 'NO'}, 15m:{'YES' if tech.get('divergence',{}).get('bear_ltf') else 'NO'})
