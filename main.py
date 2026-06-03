@@ -348,7 +348,7 @@ async def execution_loop(app):
             # ── Siapkan data eksekusi ───────────────────────────────────────────
             direction = "BULLISH" if "LONG" in bias else "BEARISH"
             sent_score = signal.get("sent_score", 0)
-            sent_multiplier = 75 if sent_score >= 1 else 40
+            sent_score_normalized = max(0, min(100, sent_score * 50 + 50))
 
             entry = exec_data.get("entry", 0)
             sl = exec_data.get("sl", 0)
@@ -363,7 +363,7 @@ async def execution_loop(app):
 
             # ── Hitung ukuran posisi ───────────────────────────────────────────
             risk_plan = calculate_position_size(
-                state.current_equity, entry, sl, sent_multiplier
+                state.current_equity, entry, sl, sent_score_normalized
             )
 
             # ── Eksekusi: cek mode auto trade ────────────────────────────────────
