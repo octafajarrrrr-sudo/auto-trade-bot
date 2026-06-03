@@ -71,27 +71,41 @@ async def _auto_cancel(ex,sym_fut,order_id,zone_id,
                         symbol=None,direction=None,sl_price=0,tp1=0,tp2=0):
     from execution.ob_monitor import mark_zone
     from execution.auto_trader import open_auto_trade
-    await asyncio.sleep(LIMIT_TTL)
-    try:
-        o=ex.fetch_order(order_id,sym_fut)
-        if o.get("status") in ("closed","filled"):
-            mark_zone(zone_id,"ENTERED")
-            # Daftarkan trade dan pasang SL/TP setelah limit fill
-            if symbol and direction and sl_price > 0 and tp1 > 0:
-                filled = float(o.get("average") or o.get("price") or 0)
-                if filled > 0:
-                    result = open_auto_trade(symbol,direction,filled,sl_price,tp1,tp2)
-                    if result.get("ok"):
-                        logger.info(f"[OBEntry] Limit fill registered: {symbol} #{result['trade_id']}")
-                    else:
-                        logger.error(f"[OBEntry] Gagal register limit fill: {result.get('error')}")
-        else:
-            ex.cancel_order(order_id,sym_fut)
-            mark_zone(zone_id,"CANCELLED")
-            logger.info(f"[OBEntry] Limit #{order_id} cancelled TTL")
-    except Exception as e:
-        logger.warning(f"[OBEntry] _auto_cancel error: {e}")
-        mark_zone(zone_id,"CANCELLED")
+    
+    # P0-04: Polling loop to detect fill instantly
+    filled = False
+    for _ in range(90):  # 90 * 10s = 900s (15 minutes)
+        await asyncio.sleep(10)
+        try:
+            o = ex.fetch_order(order_id, sym_fut)
+            status = o.get("status")
+            
+            if status in ("closed", "filled"):
+                mark_zone(zone_id, "ENTERED")
+                # Daftarkan trade dan pasang SL/TP setelah limit fill
+                if symbol and direction and sl_price > 0 and tp1 > 0:
+                    fill_price = float(o.get("average") or o.get("price") or 0)
+                    if fill_price > 0:
+                        result = open_auto_trade(symbol, direction, fill_price, sl_price, tp1, tp2)
+                        if result.get("ok"):
+                            logger.info(f"[OBEntry] Limit fill detected & registered: {symbol} #{result['trade_id']}")
+                        else:
+                            logger.error(f"[OBEntry] Gagal register limit fill: {result.get('error')}")
+                filled = True
+                break
+            elif status == "canceled":
+                mark_zone(zone_id, "CANCELLED")
+                return
+        except Exception as e:
+            logger.warning(f"[OBEntry] Polling error: {e}")
+            
+    if not filled:
+        try:
+            ex.cancel_order(order_id, sym_fut)
+            mark_zone(zone_id, "CANCELLED")
+            logger.info(f"[OBEntry] Limit #{order_id} cancelled (timeout)")
+        except Exception as e:
+            logger.warning(f"[OBEntry] _auto_cancel timeout error: {e}")
 
 def _notify(app,symbol,direction,order_type,entry,sl,tp1,result):
     try:
