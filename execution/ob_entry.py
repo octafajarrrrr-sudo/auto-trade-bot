@@ -32,7 +32,7 @@ async def execute_ob_entry(ex,zone,current_price,mode,app):
         mark_zone(zone["id"],"CANCELLED"); return
     if mode=="market":
         logger.info(f"[OBEntry] MARKET {symbol} {direction} @ {current_price:.6f} SL={sl_price:.6f}")
-        result=open_auto_trade(symbol,direction,current_price,sl_price,tp1,tp2_eff)
+        result=open_auto_trade(symbol,direction,current_price,sl_price,tp1,tp2_eff,tp3=tp3)
         if result.get("ok"):
             mark_zone(zone["id"],"ENTERED")
             _notify(app,symbol,direction,"MARKET",current_price,sl_price,tp1,result)
@@ -63,12 +63,12 @@ async def execute_ob_entry(ex,zone,current_price,mode,app):
             mark_zone(zone["id"],"LIMIT_PENDING",lid,lp)
             # Pass semua info untuk SL/TP setelah fill
             asyncio.create_task(_auto_cancel(ex,sym_fut,lid,zone["id"],
-                                             symbol,direction,sl_price,tp1,tp2_eff))
+                                             symbol,direction,sl_price,tp1,tp2_eff,tp3=tp3))
         except Exception as e:
             logger.error(f"[OBEntry] Limit error: {e}"); mark_zone(zone["id"],"CANCELLED")
 
 async def _auto_cancel(ex,sym_fut,order_id,zone_id,
-                        symbol=None,direction=None,sl_price=0,tp1=0,tp2=0):
+                        symbol=None,direction=None,sl_price=0,tp1=0,tp2=0,tp3=0):
     from execution.ob_monitor import mark_zone
     from execution.auto_trader import open_auto_trade
     
@@ -86,7 +86,7 @@ async def _auto_cancel(ex,sym_fut,order_id,zone_id,
                 if symbol and direction and sl_price > 0 and tp1 > 0:
                     fill_price = float(o.get("average") or o.get("price") or 0)
                     if fill_price > 0:
-                        result = open_auto_trade(symbol, direction, fill_price, sl_price, tp1, tp2)
+                        result = open_auto_trade(symbol, direction, fill_price, sl_price, tp1, tp2, tp3=tp3)
                         if result.get("ok"):
                             logger.info(f"[OBEntry] Limit fill detected & registered: {symbol} #{result['trade_id']}")
                         else:

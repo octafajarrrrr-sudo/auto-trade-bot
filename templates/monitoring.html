@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Bot Monitoring Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root {
+            --bg: #0d1117;
+            --card: #161b22;
+            --border: #30363d;
+            --text: #c9d1d9;
+            --muted: #8b949e;
+            --accent: #58a6ff;
+            --green: #3fb950;
+            --red: #f85149;
+            --yellow: #d29922;
+        }
+        body { background: var(--bg); color: var(--text); font-family: -apple-system, system-ui, sans-serif; margin: 0; padding: 20px; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }
+        .card { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 20px; }
+        .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; margin-bottom: 20px; }
+        .kpi-card { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 15px; text-align: center; }
+        .kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; margin-bottom: 5px; }
+        .kpi-value { font-size: 24px; font-weight: bold; }
+        .kpi-delta { font-size: 11px; margin-top: 5px; }
+        .delta-up { color: var(--green); }
+        .delta-down { color: var(--red); }
+        
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+        th { text-align: left; color: var(--muted); border-bottom: 1px solid var(--border); padding: 8px; }
+        td { padding: 8px; border-bottom: 1px solid var(--border); }
+        
+        .progress-bar { height: 8px; background: #21262d; border-radius: 4px; overflow: hidden; margin-top: 4px; }
+        .progress-fill { height: 100%; background: var(--accent); }
+        
+        .tabs { display: flex; gap: 10px; margin-bottom: 20px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+        .tab { cursor: pointer; padding: 5px 15px; border-radius: 4px; color: var(--muted); }
+        .tab.active { background: var(--border); color: var(--text); }
+        
+        h2 { font-size: 18px; margin-top: 0; }
+        .refresh-info { font-size: 11px; color: var(--muted); float: right; }
+    </style>
+</head>
+<body>
+    <div style="max-width: 1200px; margin: 0 auto;">
+        <span class="refresh-info" id="last-update">Syncing...</span>
+        <h1>📈 Bot Performance Monitoring</h1>
+        
+        <div class="tabs">
+            <div class="tab" onclick="setPeriod('7d')">7 Hari</div>
+            <div class="tab active" onclick="setPeriod('30d')">30 Hari</div>
+            <div class="tab" onclick="setPeriod('all')">All-Time</div>
+        </div>
+
+        <div class="kpi-grid">
+            <div class="kpi-card">
+                <div class="kpi-label">Win Rate</div>
+                <div class="kpi-value" id="kpi-wr">--%</div>
+                <div class="kpi-delta" id="kpi-wr-delta">--</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">Profit Factor</div>
+                <div class="kpi-value" id="kpi-pf">--</div>
+                <div class="kpi-delta" id="kpi-pf-delta">--</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">Expectancy (R)</div>
+                <div class="kpi-value" id="kpi-ex">--</div>
+                <div class="kpi-delta" id="kpi-ex-delta">--</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">Max Drawdown</div>
+                <div class="kpi-value" id="kpi-dd">--%</div>
+                <div class="kpi-delta" id="kpi-dd-delta">--</div>
+            </div>
+        </div>
+
+        <div class="grid">
+            <div class="card" style="grid-column: span 2;">
+                <h2>Equity Curve</h2>
+                <canvas id="equityChart" height="150"></canvas>
+            </div>
+            
+            <div class="card">
+                <h2>Filter Rejections (7d)</h2>
+                <div id="filter-stats">
+                    <!-- Progress bars will be injected here -->
+                </div>
+            </div>
+
+            <div class="card">
+                <h2>Performance per Symbol (Top 10)</h2>
+                <table id="symbol-perf">
+                    <thead><tr><th>Symbol</th><th>Trades</th><th>WR%</th><th>Net R</th></tr></thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+
+            <div class="card">
+                <h2>Score Bucket Accuracy</h2>
+                <table id="score-perf">
+                    <thead><tr><th>Score</th><th>Trades</th><th>WR%</th><th>Avg R</th></tr></thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+
+            <div class="card" style="grid-column: span 2;">
+                <h2>Open Positions (Live)</h2>
+                <table id="open-pos">
+                    <thead><tr><th>Symbol</th><th>Dir</th><th>Entry</th><th>Price</th><th>PnL%</th><th>Age</th></tr></thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let currentPeriod = '30d';
+        let equityChart = null;
+
+        async function updateDashboard() {
+            const res = await fetch('/api/metrics');
+            const data = await res.json();
+            
+            const pData = data[`period_${currentPeriod}`] || data.period_all_time;
+            
+            document.getElementById('kpi-wr').innerText = (pData.winrate_pct || 0).toFixed(1) + '%';
+            document.getElementById('kpi-pf').innerText = (pData.profit_factor || 0).toFixed(2);
+            document.getElementById('kpi-ex').innerText = (pData.expectancy_r || 0).toFixed(2) + 'R';
+            document.getElementById('kpi-dd').innerText = (pData.max_drawdown_pct || 0).toFixed(1) + '%';
+            
+            // Render Open Positions
+            const openBody = document.querySelector('#open-pos tbody');
+            openBody.innerHTML = (data.open_positions || []).map(p => `
+                <tr>
+                    <td><b>${p.symbol}</b></td>
+                    <td style="color: ${p.direction === 'LONG' ? 'var(--green)' : 'var(--red)'}">${p.direction}</td>
+                    <td>${p.entry.toFixed(5)}</td>
+                    <td>${p.current.toFixed(5)}</td>
+                    <td style="color: ${p.pnl_pct >= 0 ? 'var(--green)' : 'var(--red)'}">${p.pnl_pct > 0 ? '+' : ''}${p.pnl_pct.toFixed(2)}%</td>
+                    <td>${p.age_hours.toFixed(1)}h</td>
+                </tr>
+            `).join('') || '<tr><td colspan="6" style="text-align:center">No active positions</td></tr>';
+
+            // Render Symbol Perf
+            const symBody = document.querySelector('#symbol-perf tbody');
+            symBody.innerHTML = (data.per_symbol || []).slice(0, 10).map(s => `
+                <tr>
+                    <td>${s.symbol}</td>
+                    <td>${s.trades}</td>
+                    <td>${s.wr.toFixed(1)}%</td>
+                    <td style="color: ${s.net_r >= 0 ? 'var(--green)' : 'var(--red)'}">${s.net_r.toFixed(2)}R</td>
+                </tr>
+            `).join('');
+
+            // Render Filters
+            const filterDiv = document.getElementById('filter-stats');
+            const filters = data.filter_rejections_7d || {};
+            const maxVal = Math.max(...Object.values(filters), 1);
+            filterDiv.innerHTML = Object.entries(filters).map(([k, v]) => `
+                <div style="margin-bottom:10px">
+                    <div style="display:flex; justify-content:space-between; font-size:12px">
+                        <span>${k}</span><span>${v}</span>
+                    </div>
+                    <div class="progress-bar"><div class="progress-fill" style="width: ${(v/maxVal*100)}%"></div></div>
+                </div>
+            `).join('');
+
+            // Render Chart
+            renderChart(data.equity_curve || []);
+
+            document.getElementById('last-update').innerText = 'Last sync: ' + new Date().toLocaleTimeString();
+        }
+
+        function renderChart(curveData) {
+            const ctx = document.getElementById('equityChart').getContext('2d');
+            if (equityChart) equityChart.destroy();
+            
+            equityChart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: curveData.map(d => d.ts.split('T')[0]),
+                    datasets: [{
+                        label: 'Cumulative PnL %',
+                        data: curveData.map(d => d.cumulative),
+                        borderColor: '#58a6ff',
+                        backgroundColor: 'rgba(88, 166, 255, 0.1)',
+                        fill: true,
+                        tension: 0.3
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        x: { display: false },
+                        y: { grid: { color: '#30363d' } }
+                    }
+                }
+            });
+        }
+
+        function setPeriod(p) {
+            currentPeriod = p;
+            document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+            event.target.classList.add('active');
+            updateDashboard();
+        }
+
+        updateDashboard();
+        setInterval(updateDashboard, 30000);
+    </script>
+</body>
+</html>

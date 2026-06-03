@@ -6,6 +6,11 @@ Fase 1 (BREAKEVEN)  : Profit >= 1R → SL ke entry dengan grace zone ATR
 Fase 2 (TRAILING)   : Profit >= 2R → SL trail ATR dengan pullback filter
 """
 import logging
+import pandas as pd
+import numpy as np
+from datetime import datetime, timezone
+from core.settings import get as cfg_get
+
 logger = logging.getLogger(__name__)
 
 PHASE_INITIAL=0; PHASE_BREAKEVEN=1; PHASE_TRAILING=2
@@ -35,6 +40,126 @@ def calc_rsi(closes,period=14):
     ag=sum(g[-period:])/period; al=sum(l[-period:])/period
     if al==0: return 100.0
     return round(100-(100/(1+ag/al)),2)
+
+def calculate_adx(df, period=14):
+    """
+    Hitung Average Directional Index (ADX) menggunakan Wilder's smoothing.
+    Returns dict: {"adx", "plus_di", "minus_di"}
+    """
+    if len(df) < period * 2:
+        return {"adx": 0.0, "plus_di": 50.0, "minus_di": 50.0}
+
+    high = df["high"]
+    low = df["low"]
+    close = df["close"]
+
+    tr1 = high - low
+    tr2 = (high - close.shift(1)).abs()
+    tr3 = (low - close.shift(1)).abs()
+    tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+
+    up_move = high.diff(1)
+    down_move = low.shift(1) - low
+
+    plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+    minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
+
+    plus_dm = pd.Series(plus_dm, index=df.index)
+    minus_dm = pd.Series(minus_dm, index=df.index)
+
+    tr_smooth = tr.ewm(span=2*period-1, adjust=False).mean()
+    plus_dm_smooth = plus_dm.ewm(span=2*period-1, adjust=False).mean()
+    minus_dm_smooth = minus_dm.ewm(span=2*period-1, adjust=False).mean()
+
+    plus_di = 100 * (plus_dm_smooth / tr_smooth.replace(0, 1e-9))
+    minus_di = 100 * (minus_dm_smooth / tr_smooth.replace(0, 1e-9))
+
+    dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, 1e-9)
+    adx = dx.ewm(span=2*period-1, adjust=False).mean()
+
+    return {
+        "adx": float(adx.values[-1]),
+        "plus_di": float(plus_di.values[-1]),
+        "minus_di": float(minus_di.values[-1])
+    }
+
+def calculate_adaptive_trailing(symbol, current_sl, current_price, highest_since_entry, lowest_since_entry, ohlcv_15m, direction):
+    """
+    Function 4.1 — calculate_adaptive_trailing
+    """
+    if not cfg_get("adaptive_trailing_enabled"):
+        # Fallback to fixed 1.5x ATR
+        atr = calc_atr(ohlcv_15m)
+        mult = 1.5
+        is_long = direction == "LONG"
+        if is_long:
+            proposed_sl = highest_since_entry - (mult * atr)
+            return max(current_sl, proposed_sl)
+        else:
+            proposed_sl = lowest_since_entry + (mult * atr)
+            return min(current_sl, proposed_sl)
+
+    # Convert OHLCV list to DataFrame
+    df = pd.DataFrame(ohlcv_15m, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+    adx_res = calculate_adx(df)
+    adx = adx_res["adx"]
+    atr = calc_atr(ohlcv_15m)
+
+    if adx > 35:
+        atr_multiplier = 1.5
+    elif adx < 20:
+        atr_multiplier = 0.7
+    else:
+        atr_multiplier = 1.0
+
+    is_long = direction == "LONG"
+    if is_long:
+        proposed_sl = highest_since_entry - (atr_multiplier * atr)
+        new_sl = max(current_sl, proposed_sl)
+    else:
+        proposed_sl = lowest_since_entry + (atr_multiplier * atr)
+        new_sl = min(current_sl, proposed_sl)
+    
+    return round(new_sl, 8)
+
+def apply_time_decay_sl(position, current_sl, atr, current_price):
+    """
+    Function 4.2 — apply_time_decay_sl
+    """
+    if not cfg_get("time_decay_sl_enabled"):
+        return current_sl, "unchanged"
+
+    opened_at_str = position.get("opened_at")
+    if not opened_at_str:
+        return current_sl, "unchanged"
+
+    opened_at = datetime.fromisoformat(opened_at_str)
+    if opened_at.tzinfo is None:
+        opened_at = opened_at.replace(tzinfo=timezone.utc)
+    
+    now = datetime.now(timezone.utc)
+    holding_hours = (now - opened_at).total_seconds() / 3600
+    
+    max_hours = cfg_get("max_holding_hours") or 48
+    if holding_hours > max_hours:
+        return current_price, "force_close"
+
+    extra_tight = 0
+    if holding_hours > 24:
+        extra_tight = 1.0 * atr
+    elif holding_hours > 12:
+        extra_tight = 0.5 * atr
+    
+    if extra_tight == 0:
+        return current_sl, "unchanged"
+
+    direction = position.get("direction")
+    if direction == "LONG":
+        new_sl = max(current_sl, current_price - extra_tight)
+    else:
+        new_sl = min(current_sl, current_price + extra_tight)
+    
+    return round(new_sl, 8), "tightened"
 
 def detect_pullback(ohlcv,direction,extreme_price,current_price,atr):
     is_long=direction=="LONG"

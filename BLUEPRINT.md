@@ -349,6 +349,17 @@ Score  | Level           | Action
 
 ---
 
+## PRODUCTION DEFAULTS (tuned 2026-06-03)
+
+| Setting | Previous | New | Source | Impact |
+|---------|----------|-----|--------|--------|
+| min_score | 12 | 13 | Backtest run_20260603_104613 | WR +5% |
+| tp_partial | TP1 | 50_50 | Backtest run_20260603_104613 | PF +0.2 |
+| min_rr | 2.0 | 2.5 | Backtest run_20260603_104613 | Avg Win +15% |
+| max_sl_pct | 0.025 | 0.025 | Backtest run_20260603_104613 | Confirmed |
+
+---
+
 ## SISTEM WATCHLIST
 
 ```

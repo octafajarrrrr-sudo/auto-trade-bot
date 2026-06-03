@@ -53,6 +53,11 @@ def init_db():
                 notes       TEXT    DEFAULT ''
             )
         """)
+        # Migration for TP4 if needed, but signals table has tp3 already. 
+        # Let's add tp4 just in case.
+        try:
+            c.execute("ALTER TABLE signals ADD COLUMN tp4 REAL DEFAULT 0")
+        except Exception: pass
         c.execute("""
             CREATE TABLE IF NOT EXISTS scan_runs (
                 id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -60,6 +65,24 @@ def init_db():
                 total   INTEGER DEFAULT 0,
                 signals INTEGER DEFAULT 0,
                 top2    TEXT    DEFAULT '[]'
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS signal_rejections (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts          TEXT    NOT NULL,
+                symbol      TEXT    NOT NULL,
+                bias        TEXT    NOT NULL,
+                score       INTEGER NOT NULL,
+                filter_name TEXT    NOT NULL,
+                reason      TEXT    NOT NULL
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS symbol_blacklist (
+                symbol      TEXT PRIMARY KEY,
+                reason      TEXT,
+                blacklisted_until TEXT NOT NULL
             )
         """)
 
@@ -92,6 +115,18 @@ def log_scan_run(total_scanned: int, signals_found: int, top2: list):
             datetime.now(timezone.utc).isoformat(),
             total_scanned, signals_found,
             json.dumps(top2)
+        ))
+
+
+def log_rejection(symbol: str, bias: str, score: int, filter_name: str, reason: str):
+    """Catat sinyal yang ditolak oleh filter."""
+    with _conn() as c:
+        c.execute("""
+            INSERT INTO signal_rejections (ts, symbol, bias, score, filter_name, reason)
+            VALUES (?,?,?,?,?,?)
+        """, (
+            datetime.now(timezone.utc).isoformat(),
+            symbol.upper(), bias.upper(), score, filter_name, reason
         ))
 
 

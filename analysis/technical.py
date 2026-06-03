@@ -5,7 +5,10 @@ Min RR 1:2 | Max SL 5%
 """
 import numpy as np
 import pandas as pd
+import logging
 from core.settings import get as cfg_get
+
+logger = logging.getLogger(__name__)
 
 
 class TechnicalEngine:
@@ -1033,8 +1036,215 @@ class TechnicalEngine:
 
         return False, "Tidak ada divergence"
 
+    async def full_analysis_local(self, symbol, df_htf, df_mtf, df_ltf, df_regime) -> dict | None:
+        """
+        Version of full_analysis that takes pre-loaded DataFrames.
+        Used for backtesting to avoid network calls and ensure no look-ahead bias.
+        """
+        if df_htf is None or df_mtf is None or df_ltf is None or df_regime is None:
+            return None
+
+        # ── Regime Detection (Local) ──────────────────────────────────
+        ema_btc = self.calc_ema(df_regime)
+        price_btc = ema_btc["current"]
+        e50_btc   = ema_btc["ema50"]
+        e200_btc  = ema_btc["ema200"]
+
+        if price_btc > e50_btc > e200_btc:
+            regime_btc = "BULL_MARKET"
+            regime_score = 2
+        elif price_btc < e50_btc < e200_btc:
+            regime_btc = "BEAR_MARKET"
+            regime_score = 0
+        elif price_btc > e200_btc:
+            regime_btc = "TRANSITION_BULL"
+            regime_score = 1
+        elif price_btc < e200_btc:
+            regime_btc = "TRANSITION_BEAR"
+            regime_score = 0
+        else:
+            regime_btc = "RANGING"
+            regime_score = 1
+
+        regime = {
+            "regime_btc": regime_btc,
+            "regime_coin": "UNKNOWN", # Local version doesn't fetch separate coin weekly for now
+            "regime_score": regime_score
+        }
+
+        # ── HTF (H4) — Trend Bias ──────────────────────────────────────
+        htf_structure = self.detect_structure(df_htf, lookback=5)
+        htf_wyckoff   = self.detect_wyckoff_phase(df_htf)
+        htf_liquidity = self.detect_liquidity_sweep(df_htf)
+        htf_fvg       = self.detect_fvg(df_htf)
+        htf_ema       = self.calc_ema(df_htf)
+        htf_elliott   = self.detect_elliott_wave(df_htf)
+        htf_ob        = self.detect_order_blocks(df_htf)
+        htf_gc_dc     = self.detect_golden_death_cross(df_htf)
+
+        # ── LTF (M15) — Entry Trigger ─────────────────────────────────
+        ltf_structure    = self.detect_structure(df_ltf, lookback=3)
+        ltf_displacement = self.detect_displacement(df_ltf)
+        ltf_fvg          = self.detect_fvg(df_ltf)
+        ltf_ob           = self.detect_order_blocks(df_ltf)
+        ltf_liquidity    = self.detect_liquidity_sweep(df_ltf)
+
+        # ── Momentum & Divergence ─────────────────────────────────────
+        htf_momentum_bull, htf_mom_details_bull = self.get_momentum_score(df_htf, "BULLISH")
+        htf_momentum_bear, htf_mom_details_bear = self.get_momentum_score(df_htf, "BEARISH")
+
+        bull_div_htf, bull_div_msg_htf = self.detect_divergences(df_htf, htf_ob.get("nearest_bull"), "BULLISH", "4h")
+        bull_div_ltf, bull_div_msg_ltf = self.detect_divergences(df_ltf, ltf_ob.get("nearest_bull"), "BULLISH", "15m")
+
+        bear_div_htf, bear_div_msg_htf = self.detect_divergences(df_htf, htf_ob.get("nearest_bear"), "BEARISH", "4h")
+        bear_div_ltf, bear_div_msg_ltf = self.detect_divergences(df_ltf, ltf_ob.get("nearest_bear"), "BEARISH", "15m")
+
+        # ── MTF (H1) — Structure & Zone ───────────────────────────────
+        mtf_structure = self.detect_structure(df_mtf, lookback=3)
+        mtf_fvg       = self.detect_fvg(df_mtf)
+        mtf_ob        = self.detect_order_blocks(df_mtf)
+        mtf_liquidity = self.detect_liquidity_sweep(df_mtf)
+
+        # MTF soft confirmation
+        mtf_bull = mtf_ob["has_bull_setup"] and (mtf_structure["structure"] == "BULLISH (HH + HL)")
+        mtf_bear = mtf_ob["has_bear_setup"] and (mtf_structure["structure"] == "BEARISH (LH + LL)")
+
+        # ── CONFLUENCE LOGIC ──────────────────────────────────────────
+        bullish_signals = 0
+        bearish_signals = 0
+
+        if htf_structure["structure"] == "BULLISH (HH + HL)": bullish_signals += 2
+        elif htf_structure["structure"] == "BEARISH (LH + LL)": bearish_signals += 2
+        if htf_structure["choch"]:
+            if "BULLISH" in htf_structure["structure"]: bullish_signals += 1
+            else: bearish_signals += 1
+
+        if htf_ema["trend"] == "STRONG_BULL": bullish_signals += 2
+        elif htf_ema["trend"] == "BULL": bullish_signals += 1
+        elif htf_ema["trend"] == "STRONG_BEAR": bearish_signals += 2
+        elif htf_ema["trend"] == "BEAR": bearish_signals += 1
+
+        if htf_elliott["direction"] == "BULLISH": bullish_signals += 1
+        elif htf_elliott["direction"] == "BEARISH": bearish_signals += 1
+
+        if htf_gc_dc["bull_bias"]: bullish_signals += 1
+        if htf_gc_dc["bear_bias"]: bearish_signals += 1
+
+        if htf_ob["has_bull_setup"]: bullish_signals += 1
+        if htf_ob["has_bear_setup"]: bearish_signals += 1
+
+        gc_dc_block_long  = htf_gc_dc["bear_bias"]
+        gc_dc_block_short = htf_gc_dc["bull_bias"]
+
+        has_bull_ltf_confirm = any("BULLISH" in d for d in ltf_displacement["displacements"]) or \
+                               any("Sweep LOW" in s for s in ltf_liquidity["sweeps"]) or \
+                               ltf_fvg["bull_fresh"]
+        
+        has_bear_ltf_confirm = any("BEARISH" in d for d in ltf_displacement["displacements"]) or \
+                               any("Sweep HIGH" in s for s in ltf_liquidity["sweeps"]) or \
+                               ltf_fvg["bear_fresh"]
+
+        if has_bull_ltf_confirm: bullish_signals += 1
+        if has_bear_ltf_confirm: bearish_signals += 1
+
+        # ── EVENT-DRIVEN WORKFLOW (M15 FIRST) ──
+        ltf_bull_ob = ltf_ob.get("nearest_bull")
+        ltf_bull_valid = (ltf_ob["has_bull_setup"] and ltf_bull_ob and ltf_bull_ob.get("strength", 0) >= 1)
+
+        ltf_bear_ob = ltf_ob.get("nearest_bear")
+        ltf_bear_valid = (ltf_ob["has_bear_setup"] and ltf_bear_ob and ltf_bear_ob.get("strength", 0) >= 1)
+
+        is_bull_setup = ltf_bull_valid
+        is_bear_setup = ltf_bear_valid
+
+        # Final bias
+        logger.debug(f"📊 SKOR H4 [{symbol}]: Poin Bull={bullish_signals} | Poin Bear={bearish_signals} | GC/DC Short Block={gc_dc_block_short}")
+        if bullish_signals > bearish_signals and bullish_signals >= 3:
+            htf_bias = "BULLISH"
+        elif bearish_signals > bullish_signals and bearish_signals >= 3:
+            htf_bias = "BEARISH"
+        else:
+            htf_bias = "NEUTRAL"
+
+        raw_score = max(bullish_signals, bearish_signals)
+        if raw_score >= 5:   confidence = "HIGH"
+        elif raw_score >= 3: confidence = "MEDIUM"
+        else:                confidence = "LOW"
+
+        # ── Execution Plan ─────────────────────────────────────────────
+        current_price = df_ltf["close"].values[-1]
+        mode = "NONE (NO SETUP)"; order_type = "NONE"; entry = current_price; sl = 0; sl_pct = 0; rr_val = 0
+        tp = {"TP1":0, "TP2":0, "TP3":0, "TP4_MOON":0}
+        atr = ltf_displacement["atr"]
+        MAX_SL_PCT = cfg_get("max_sl_pct") or 0.05
+        MIN_RR = 2.0
+
+        if htf_bias == "BULLISH" and not gc_dc_block_long:
+            ltf_bull_ob = ltf_ob.get("nearest_bull")
+            ltf_bull_valid = (ltf_ob["has_bull_setup"] and ltf_bull_ob is not None and ltf_bull_ob.get("strength", 0) >= 1 and abs(current_price - ltf_bull_ob["ob_high"]) / current_price < 0.10)
+            mtf_bull_bonus = (mtf_ob.get("nearest_bull") and mtf_ob["nearest_bull"].get("strength", 0) >= 1)
+
+            if ltf_bull_valid:
+                ob = ltf_bull_ob
+                entry = current_price
+                order_type = f"MARKET (OB STR:{ob['strength']})"
+                sl_required = ob["ob_low"] - atr * 0.3
+                if (entry - sl_required) / entry > MAX_SL_PCT:
+                    mode = "NO TRADE (SL too wide for OB structure)"
+                    sl = sl_required; sl_pct = round((entry - sl)/entry*100, 2); rr_val = 0
+                else:
+                    sl = sl_required
+                    risk = entry - sl
+                    if risk <= 0: risk = entry * MAX_SL_PCT
+                    sl_pct = round(risk / entry * 100, 2)
+                    min_rr_actual = MIN_RR + (0.5 if htf_gc_dc["bull_bias"] else 0) - (0.3 if mtf_bull_bonus else 0)
+                    _opp_ob_price = None
+                    for _src_ob in (ltf_ob, mtf_ob, htf_ob):
+                        _bear_ob = _src_ob.get("nearest_bear")
+                        if _bear_ob and _bear_ob["ob_low"] > entry: _opp_ob_price = _bear_ob["ob_low"]; break
+                    tp = self.calc_fibonacci_tp(entry, sl, "LONG", opposing_ob_price=_opp_ob_price)
+                    rr_val = (tp["TP1"] - entry) / risk if risk > 0 else 0
+                    mode = f"LONG ({order_type})" if rr_val >= min_rr_actual else f"NO TRADE (RR={rr_val:.1f} < {min_rr_actual:.1f})"
+
+        elif htf_bias == "BEARISH" and not gc_dc_block_short:
+            ltf_bear_ob = ltf_ob.get("nearest_bear")
+            ltf_bear_valid = (ltf_ob["has_bear_setup"] and ltf_bear_ob is not None and ltf_bear_ob.get("strength", 0) >= 1 and abs(current_price - ltf_bear_ob["ob_low"]) / current_price < 0.10)
+            mtf_bear_bonus = (mtf_ob.get("nearest_bear") and mtf_ob["nearest_bear"].get("strength", 0) >= 1)
+
+            if ltf_bear_valid:
+                ob = ltf_bear_ob
+                entry = current_price
+                order_type = f"MARKET (OB STR:{ob['strength']})"
+                sl_required = ob["ob_high"] + atr * 0.3
+                if (sl_required - entry) / entry > MAX_SL_PCT:
+                    mode = "NO TRADE (SL too wide for OB structure)"
+                    sl = sl_required; sl_pct = round((sl - entry)/entry*100, 2); rr_val = 0
+                else:
+                    sl = sl_required
+                    risk = sl - entry
+                    if risk <= 0: risk = entry * MAX_SL_PCT
+                    sl_pct = round(risk / entry * 100, 2)
+                    min_rr_actual = MIN_RR + (0.5 if htf_gc_dc["bear_bias"] else 0) - (0.3 if mtf_bear_bonus else 0)
+                    _opp_ob_price = None
+                    for _src_ob in (ltf_ob, mtf_ob, htf_ob):
+                        _bull_ob = _src_ob.get("nearest_bull")
+                        if _bull_ob and _bull_ob["ob_high"] < entry: _opp_ob_price = _bull_ob["ob_high"]; break
+                    tp = self.calc_fibonacci_tp(entry, sl, "SHORT", opposing_ob_price=_opp_ob_price)
+                    rr_val = (entry - tp["TP1"]) / risk if risk > 0 else 0
+                    mode = f"SHORT ({order_type})" if rr_val >= min_rr_actual else f"NO TRADE (RR={rr_val:.1f} < {min_rr_actual:.1f})"
+
+        return {
+            "htf": {"structure": htf_structure, "wyckoff": htf_wyckoff, "liquidity": htf_liquidity, "fvg": htf_fvg, "ob": htf_ob, "gc_dc": htf_gc_dc, "ema": htf_ema, "elliott": htf_elliott, "bias": htf_bias, "bull_score": bullish_signals, "bear_score": bearish_signals},
+            "mtf": {"structure": mtf_structure, "fvg": mtf_fvg, "ob": mtf_ob, "liquidity": mtf_liquidity, "bull": mtf_bull, "bear": mtf_bear},
+            "ltf": {"structure": ltf_structure, "displacement": ltf_displacement, "fvg": ltf_fvg, "ob": ltf_ob, "liquidity": ltf_liquidity, "bull_confirm": has_bull_ltf_confirm, "bear_confirm": has_bear_ltf_confirm},
+            "regime": regime,
+            "execution": {"bias": htf_bias, "confidence": confidence, "entry_mode": mode, "entry": entry, "sl": sl, "sl_pct": sl_pct, "tp": tp, "rr": round(rr_val, 2), "order_type": order_type},
+            "htf_bias": htf_bias
+        }
+
     async def full_analysis(self, symbol,
-                      htf="4h", mtf="1h", ltf="15m", regime_tf="1d") -> dict | None:
+                       htf="4h", mtf="1h", ltf="15m", regime_tf="1d") -> dict | None:
+
         """
         Intraday MTF Analysis:
           HTF (H4)  — trend bias, structure, Elliott, EMA, Wyckoff
@@ -1193,7 +1403,7 @@ class TechnicalEngine:
         is_bear_setup = ltf_bear_valid
 
         # Final bias
-        print(f"📊 SKOR H4 [{symbol}]: Poin Bull={bullish_signals} | Poin Bear={bearish_signals} | GC/DC Short Block={gc_dc_block_short}")
+        logger.debug(f"📊 SKOR H4 [{symbol}]: Poin Bull={bullish_signals} | Poin Bear={bearish_signals} | GC/DC Short Block={gc_dc_block_short}")
         if bullish_signals > bearish_signals and bullish_signals >= 3:
             htf_bias = "BULLISH"
         elif bearish_signals > bullish_signals and bearish_signals >= 3:
@@ -1243,7 +1453,7 @@ class TechnicalEngine:
             if ltf_ob.get("has_bull_setup") and ltf_ob.get("nearest_bull"):
                 _ob = ltf_ob["nearest_bull"]
                 _d = (abs(current_price - _ob["ob_high"]) / current_price) * 100
-                print(f"🎯 TRACE LONG [{symbol}]: Harga={current_price:.4f} | Puncak OB={_ob['ob_high']:.4f} | Jarak={_d:.2f}% | Str={_ob.get('strength',0)}")
+                logger.debug(f"🎯 TRACE LONG [{symbol}]: Harga={current_price:.4f} | Puncak OB={_ob['ob_high']:.4f} | Jarak={_d:.2f}% | Str={_ob.get('strength',0)}")
             if ltf_bull_valid:
                 ob    = ltf_bull_ob
                 # Sesuai gambar: Entry saat pullback menyentuh tepi atas OB
@@ -1301,7 +1511,7 @@ class TechnicalEngine:
             if ltf_ob.get("has_bear_setup") and ltf_ob.get("nearest_bear"):
                 _ob = ltf_ob["nearest_bear"]
                 _d = (abs(current_price - _ob["ob_low"]) / current_price) * 100
-                print(f"🎯 TRACE SHORT [{symbol}]: Harga={current_price:.4f} | Dasar OB={_ob['ob_low']:.4f} | Jarak={_d:.2f}% | Str={_ob.get('strength',0)}")
+                logger.debug(f"🎯 TRACE SHORT [{symbol}]: Harga={current_price:.4f} | Dasar OB={_ob['ob_low']:.4f} | Jarak={_d:.2f}% | Str={_ob.get('strength',0)}")
             if ltf_bear_valid:
                 ob    = ltf_bear_ob
                 # Sesuai gambar: Entry saat pullback menyentuh tepi bawah OB

@@ -1,0 +1,883 @@
+{
+  "pass": 145,
+  "fail": 1,
+  "skip": 0,
+  "checks": [
+    {
+      "ticket": "A1",
+      "id": "P0-02",
+      "status": "PASS",
+      "description": "core/portfolio_state.py exists"
+    },
+    {
+      "ticket": "A1",
+      "id": "P0-02",
+      "status": "PASS",
+      "description": "portfolio_state.py defines get_open_positions_count()"
+    },
+    {
+      "ticket": "A1",
+      "id": "P0-02",
+      "status": "PASS",
+      "description": "ob_monitor.py imports from core.portfolio_state"
+    },
+    {
+      "ticket": "A1",
+      "id": "P0-02",
+      "status": "ERR",
+      "description": "import sanity: main + ob_monitor load cleanly  [exception: TimeoutExpired: Command '['C:\\\\Users\\\\mochf\\\\AppData\\\\Local\\\\Python\\\\pythoncore-3.14-64\\\\python.exe', '-c', 'import main; import execution.ob_monitor']' timed out after 30 seconds]"
+    },
+    {
+      "ticket": "A1",
+      "id": "P0-01",
+      "status": "PASS",
+      "description": "ltf_ob assignment precedes first .get() usage"
+    },
+    {
+      "ticket": "A1",
+      "id": "P0-03",
+      "status": "PASS",
+      "description": "main.py removed async def sync_loop"
+    },
+    {
+      "ticket": "A1",
+      "id": "P0-03",
+      "status": "PASS",
+      "description": "main.py removed create_task(sync_loop)"
+    },
+    {
+      "ticket": "A1",
+      "id": "P0-04",
+      "status": "PASS",
+      "description": "ob_entry.py removed single sleep(900)"
+    },
+    {
+      "ticket": "A1",
+      "id": "P0-04",
+      "status": "PASS",
+      "description": "ob_entry.py has polling sleep(10)"
+    },
+    {
+      "ticket": "A1",
+      "id": "P0-05",
+      "status": "PASS",
+      "description": "technical.py uses ob_mid for tested flag"
+    },
+    {
+      "ticket": "A1",
+      "id": "P0-06",
+      "status": "PASS",
+      "description": "GC/DC threshold uses 'n < 200' not 'n < 205'"
+    },
+    {
+      "ticket": "A1",
+      "id": "P0-07",
+      "status": "PASS",
+      "description": "main.py wraps tuple unpacking in try/except"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-01",
+      "status": "PASS",
+      "description": "settings DEFAULTS: min_score >= 12"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-01",
+      "status": "PASS",
+      "description": "settings DEFAULTS: mod_score >= 8"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-11",
+      "status": "PASS",
+      "description": "BLUEPRINT.md references 17-pt scoring"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-02",
+      "status": "PASS",
+      "description": "technical.py has 'SL too wide' validation gate"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-03",
+      "status": "PASS",
+      "description": "main.py uses sent_score normalization"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-04",
+      "status": "PASS",
+      "description": "ob_monitor.py has bearish-candle momentum check"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-05",
+      "status": "PASS",
+      "description": "settings.py has scoring_mode key"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-05",
+      "status": "PASS",
+      "description": "settings.py defines PRESETS dict"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-06",
+      "status": "PASS",
+      "description": "settings.py has max_sl_pct key"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-06",
+      "status": "PASS",
+      "description": "technical.py uses cfg_get for max_sl_pct"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-07",
+      "status": "PASS",
+      "description": "technical.py has INSUFFICIENT_DATA wyckoff guard"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-08",
+      "status": "PASS",
+      "description": "settings DEFAULTS has trade_mode key"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-08",
+      "status": "PASS",
+      "description": "bot.py has /setmode_trade handler"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-09",
+      "status": "PASS",
+      "description": "settings DEFAULTS has max_positions_per_sector"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-09",
+      "status": "PASS",
+      "description": "settings DEFAULTS has correlation_threshold"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-10",
+      "status": "PASS",
+      "description": "technical.py uses explicit lookback=5 for HTF"
+    },
+    {
+      "ticket": "A1",
+      "id": "P1-12",
+      "status": "PASS",
+      "description": "analyzer.py uses dynamic TP1 label"
+    },
+    {
+      "ticket": "A2",
+      "id": "P2-01",
+      "status": "PASS",
+      "description": "core/notifications.py exists"
+    },
+    {
+      "ticket": "A2",
+      "id": "P2-01",
+      "status": "PASS",
+      "description": "notifications.py defines async function"
+    },
+    {
+      "ticket": "A2",
+      "id": "P2-01",
+      "status": "PASS",
+      "description": "notifications.py uses aiohttp"
+    },
+    {
+      "ticket": "A2",
+      "id": "P2-02",
+      "status": "PASS",
+      "description": "settings.py uses threading lock"
+    },
+    {
+      "ticket": "A2",
+      "id": "P2-02",
+      "status": "PASS",
+      "description": "settings.py checks file mtime"
+    },
+    {
+      "ticket": "A2",
+      "id": "P2-03",
+      "status": "PASS",
+      "description": "ob_monitor.py has zombie cleanup"
+    },
+    {
+      "ticket": "A2",
+      "id": "P2-04",
+      "status": "PASS",
+      "description": "auto_trader.py has ccxt singleton"
+    },
+    {
+      "ticket": "A2",
+      "id": "P2-05",
+      "status": "PASS",
+      "description": "portfolio.py fetches live ticker for paper PnL"
+    },
+    {
+      "ticket": "A2",
+      "id": "P2-06",
+      "status": "PASS",
+      "description": "defillama.py liquidations accepts chain param"
+    },
+    {
+      "ticket": "A2",
+      "id": "P2-07",
+      "status": "PASS",
+      "description": "tests/backtest.py deleted (consolidated)"
+    },
+    {
+      "ticket": "A2",
+      "id": "P2-08",
+      "status": "PASS",
+      "description": "vps_backtest.py marked DEPRECATED"
+    },
+    {
+      "ticket": "A2",
+      "id": "P3-01",
+      "status": "PASS",
+      "description": "technical.py has <=2 print() in hot path"
+    },
+    {
+      "ticket": "A2",
+      "id": "P3-02",
+      "status": "PASS",
+      "description": "no stale .bak* files (DB pre-migration backups exempt)"
+    },
+    {
+      "ticket": "A2",
+      "id": "P3-02",
+      "status": "PASS",
+      "description": ".gitignore includes .bak pattern"
+    },
+    {
+      "ticket": "A2",
+      "id": "P3-03",
+      "status": "PASS",
+      "description": "local_backup_before_pull/ removed"
+    },
+    {
+      "ticket": "A2",
+      "id": "P3-04",
+      "status": "PASS",
+      "description": "settings has paper_slippage_pct"
+    },
+    {
+      "ticket": "A2",
+      "id": "P3-04",
+      "status": "PASS",
+      "description": "settings has paper_commission_pct"
+    },
+    {
+      "ticket": "A2",
+      "id": "P3-06",
+      "status": "PASS",
+      "description": "requirements.txt has >=80% pinned versions"
+    },
+    {
+      "ticket": "B1",
+      "id": "package",
+      "status": "PASS",
+      "description": "bt_engine/ directory exists"
+    },
+    {
+      "ticket": "B1",
+      "id": "package",
+      "status": "PASS",
+      "description": "bt_engine/__init__.py exists"
+    },
+    {
+      "ticket": "B1",
+      "id": "loader",
+      "status": "PASS",
+      "description": "bt_engine/data_loader.py exists"
+    },
+    {
+      "ticket": "B1",
+      "id": "loader",
+      "status": "PASS",
+      "description": "data_loader has load_symbol()"
+    },
+    {
+      "ticket": "B1",
+      "id": "loader",
+      "status": "PASS",
+      "description": "data_loader has bulk_load()"
+    },
+    {
+      "ticket": "B1",
+      "id": "loader",
+      "status": "PASS",
+      "description": "data_loader uses parquet caching"
+    },
+    {
+      "ticket": "B1",
+      "id": "replay",
+      "status": "PASS",
+      "description": "bt_engine/replay.py exists"
+    },
+    {
+      "ticket": "B1",
+      "id": "replay",
+      "status": "PASS",
+      "description": "replay has replay_symbol()"
+    },
+    {
+      "ticket": "B1",
+      "id": "replay",
+      "status": "PASS",
+      "description": "replay defines SignalEvent"
+    },
+    {
+      "ticket": "B1",
+      "id": "replay",
+      "status": "PASS",
+      "description": "replay has no-look-ahead guard"
+    },
+    {
+      "ticket": "B1",
+      "id": "sim",
+      "status": "PASS",
+      "description": "bt_engine/simulator.py exists"
+    },
+    {
+      "ticket": "B1",
+      "id": "sim",
+      "status": "PASS",
+      "description": "simulator has simulate()"
+    },
+    {
+      "ticket": "B1",
+      "id": "sim",
+      "status": "PASS",
+      "description": "simulator defines TradeRecord"
+    },
+    {
+      "ticket": "B1",
+      "id": "sim",
+      "status": "PASS",
+      "description": "simulator models slippage"
+    },
+    {
+      "ticket": "B1",
+      "id": "sim",
+      "status": "PASS",
+      "description": "simulator models fees"
+    },
+    {
+      "ticket": "B1",
+      "id": "sim",
+      "status": "PASS",
+      "description": "simulator models funding rate"
+    },
+    {
+      "ticket": "B1",
+      "id": "tests",
+      "status": "PASS",
+      "description": "bt_engine/tests/ directory exists"
+    },
+    {
+      "ticket": "B1",
+      "id": "tests",
+      "status": "PASS",
+      "description": "test_data_loader.py exists"
+    },
+    {
+      "ticket": "B1",
+      "id": "tests",
+      "status": "PASS",
+      "description": "test_replay.py exists"
+    },
+    {
+      "ticket": "B1",
+      "id": "tests",
+      "status": "PASS",
+      "description": "test_simulator.py exists"
+    },
+    {
+      "ticket": "B1",
+      "id": "tests",
+      "status": "PASS",
+      "description": "pytest bt_engine/tests/ \u2014 all pass"
+    },
+    {
+      "ticket": "B2",
+      "id": "grid",
+      "status": "PASS",
+      "description": "bt_engine/grid.py exists"
+    },
+    {
+      "ticket": "B2",
+      "id": "grid",
+      "status": "PASS",
+      "description": "grid defines BacktestParams"
+    },
+    {
+      "ticket": "B2",
+      "id": "grid",
+      "status": "PASS",
+      "description": "grid has default_grid()"
+    },
+    {
+      "ticket": "B2",
+      "id": "grid",
+      "status": "PASS",
+      "description": "grid has quick_grid()"
+    },
+    {
+      "ticket": "B2",
+      "id": "metrics",
+      "status": "PASS",
+      "description": "bt_engine/metrics.py exists"
+    },
+    {
+      "ticket": "B2",
+      "id": "metrics",
+      "status": "PASS",
+      "description": "metrics has compute_metrics()"
+    },
+    {
+      "ticket": "B2",
+      "id": "metrics",
+      "status": "PASS",
+      "description": "metrics defines composite_score"
+    },
+    {
+      "ticket": "B2",
+      "id": "metrics",
+      "status": "PASS",
+      "description": "metrics has profit_factor"
+    },
+    {
+      "ticket": "B2",
+      "id": "metrics",
+      "status": "PASS",
+      "description": "metrics has sharpe_ratio"
+    },
+    {
+      "ticket": "B2",
+      "id": "wf",
+      "status": "PASS",
+      "description": "bt_engine/walkforward.py exists"
+    },
+    {
+      "ticket": "B2",
+      "id": "wf",
+      "status": "PASS",
+      "description": "walkforward has walk_forward_test()"
+    },
+    {
+      "ticket": "B2",
+      "id": "mc",
+      "status": "PASS",
+      "description": "bt_engine/montecarlo.py exists"
+    },
+    {
+      "ticket": "B2",
+      "id": "mc",
+      "status": "PASS",
+      "description": "montecarlo has monte_carlo_bootstrap()"
+    },
+    {
+      "ticket": "B2",
+      "id": "report",
+      "status": "PASS",
+      "description": "bt_engine/report.py exists"
+    },
+    {
+      "ticket": "B2",
+      "id": "report",
+      "status": "PASS",
+      "description": "report has generate_report()"
+    },
+    {
+      "ticket": "B2",
+      "id": "cli",
+      "status": "PASS",
+      "description": "bt_engine/run.py exists"
+    },
+    {
+      "ticket": "B2",
+      "id": "cli",
+      "status": "PASS",
+      "description": "run.py uses argparse"
+    },
+    {
+      "ticket": "B2",
+      "id": "cli",
+      "status": "PASS",
+      "description": "run.py has --scope arg"
+    },
+    {
+      "ticket": "B2",
+      "id": "cli",
+      "status": "PASS",
+      "description": "run.py uses multiprocessing"
+    },
+    {
+      "ticket": "B2",
+      "id": "output",
+      "status": "PASS",
+      "description": "at least one backtest report exists"
+    },
+    {
+      "ticket": "B2",
+      "id": "output",
+      "status": "PASS",
+      "description": "latest run has index.html + summary.json"
+    },
+    {
+      "ticket": "C1",
+      "id": "phase1",
+      "status": "PASS",
+      "description": "BLUEPRINT.md has PRODUCTION DEFAULTS section"
+    },
+    {
+      "ticket": "C1",
+      "id": "filters",
+      "status": "PASS",
+      "description": "filters/ package exists"
+    },
+    {
+      "ticket": "C1",
+      "id": "filters",
+      "status": "PASS",
+      "description": "filters/__init__.py exists"
+    },
+    {
+      "ticket": "C1",
+      "id": "filters",
+      "status": "PASS",
+      "description": "filters/quality.py exists"
+    },
+    {
+      "ticket": "C1",
+      "id": "filters",
+      "status": "PASS",
+      "description": "quality.py has passes_volatility_filter()"
+    },
+    {
+      "ticket": "C1",
+      "id": "filters",
+      "status": "PASS",
+      "description": "quality.py has passes_session_filter()"
+    },
+    {
+      "ticket": "C1",
+      "id": "filters",
+      "status": "PASS",
+      "description": "quality.py has passes_regime_filter()"
+    },
+    {
+      "ticket": "C1",
+      "id": "filters",
+      "status": "PASS",
+      "description": "quality.py has apply_liquidity_tier()"
+    },
+    {
+      "ticket": "C1",
+      "id": "filters",
+      "status": "PASS",
+      "description": "quality.py has apply_confluence_boost()"
+    },
+    {
+      "ticket": "C1",
+      "id": "sizing",
+      "status": "PASS",
+      "description": "risk_manager has check_portfolio_risk_cap()"
+    },
+    {
+      "ticket": "C1",
+      "id": "sizing",
+      "status": "PASS",
+      "description": "calculate_position_size accepts confluence_score"
+    },
+    {
+      "ticket": "C1",
+      "id": "sizing",
+      "status": "PASS",
+      "description": "kelly fraction implementation present"
+    },
+    {
+      "ticket": "C1",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'volatility_filter_enabled'"
+    },
+    {
+      "ticket": "C1",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'min_atr_pct'"
+    },
+    {
+      "ticket": "C1",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'max_atr_pct'"
+    },
+    {
+      "ticket": "C1",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'session_filter_enabled'"
+    },
+    {
+      "ticket": "C1",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'regime_filter_enabled'"
+    },
+    {
+      "ticket": "C1",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'liquidity_tier_enabled'"
+    },
+    {
+      "ticket": "C1",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'confluence_boost_enabled'"
+    },
+    {
+      "ticket": "C1",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'portfolio_risk_cap_pct'"
+    },
+    {
+      "ticket": "C1",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'dynamic_risk_enabled'"
+    },
+    {
+      "ticket": "C1",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'kelly_sizing_enabled'"
+    },
+    {
+      "ticket": "C1",
+      "id": "bot",
+      "status": "PASS",
+      "description": "bot.py has /setfilter"
+    },
+    {
+      "ticket": "C1",
+      "id": "bot",
+      "status": "PASS",
+      "description": "bot.py has /setportfolio"
+    },
+    {
+      "ticket": "C1",
+      "id": "bot",
+      "status": "PASS",
+      "description": "bot.py has /setdynamic"
+    },
+    {
+      "ticket": "C1",
+      "id": "logging",
+      "status": "PASS",
+      "description": "journal supports signal_rejections table"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase4",
+      "status": "PASS",
+      "description": "smart_sl has adaptive_trailing"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase4",
+      "status": "PASS",
+      "description": "smart_sl has time_decay logic"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase4",
+      "status": "PASS",
+      "description": "smart_sl computes ADX"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase4",
+      "status": "PASS",
+      "description": "auto_trader supports tp_partial 30_30_30_10"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase4",
+      "status": "PASS",
+      "description": "tp3/tp4 migration ready (code or DB)"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase5",
+      "status": "PASS",
+      "description": "quality.py has check_catalyst_blacklist()"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase5",
+      "status": "PASS",
+      "description": "quality.py has check_listing_age()"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase5",
+      "status": "PASS",
+      "description": "quality.py has check_extreme_funding()"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase5",
+      "status": "PASS",
+      "description": "quality.py has check_min_volume()"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase5b",
+      "status": "PASS",
+      "description": "dashboard.py has /api/metrics route"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase5b",
+      "status": "PASS",
+      "description": "dashboard.py has /monitoring route"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase5b",
+      "status": "PASS",
+      "description": "templates/monitoring.html exists"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase5c",
+      "status": "PASS",
+      "description": "bt_engine/scheduled.py exists"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase5c",
+      "status": "PASS",
+      "description": "scheduled.py has run_weekly_baseline_check()"
+    },
+    {
+      "ticket": "C2",
+      "id": "phase5c",
+      "status": "PASS",
+      "description": "bt_engine/baseline.json exists"
+    },
+    {
+      "ticket": "C2",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'adaptive_trailing_enabled'"
+    },
+    {
+      "ticket": "C2",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'time_decay_sl_enabled'"
+    },
+    {
+      "ticket": "C2",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'tp_partial'"
+    },
+    {
+      "ticket": "C2",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'catalyst_blacklist_enabled'"
+    },
+    {
+      "ticket": "C2",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'catalyst_blacklist_hours'"
+    },
+    {
+      "ticket": "C2",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'min_listing_days'"
+    },
+    {
+      "ticket": "C2",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'min_vol_24h_usd'"
+    },
+    {
+      "ticket": "C2",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'extreme_funding_threshold'"
+    },
+    {
+      "ticket": "C2",
+      "id": "settings",
+      "status": "PASS",
+      "description": "settings DEFAULTS has 'weekly_drift_check_enabled'"
+    },
+    {
+      "ticket": "C2",
+      "id": "bot",
+      "status": "PASS",
+      "description": "bot.py has /setpartial"
+    },
+    {
+      "ticket": "C2",
+      "id": "bot",
+      "status": "PASS",
+      "description": "bot.py has /settrail"
+    },
+    {
+      "ticket": "C2",
+      "id": "bot",
+      "status": "PASS",
+      "description": "bot.py has /settimedecay"
+    },
+    {
+      "ticket": "C2",
+      "id": "bot",
+      "status": "PASS",
+      "description": "bot.py has /setblacklist"
+    },
+    {
+      "ticket": "C2",
+      "id": "bot",
+      "status": "PASS",
+      "description": "bot.py has /setdrift"
+    },
+    {
+      "ticket": "C2",
+      "id": "bot",
+      "status": "PASS",
+      "description": "bot.py has /setbaseline"
+    },
+    {
+      "ticket": "C2",
+      "id": "bot",
+      "status": "PASS",
+      "description": "bot.py has /backtest_quick"
+    }
+  ]
+}

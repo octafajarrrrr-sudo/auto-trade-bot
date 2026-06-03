@@ -16,12 +16,34 @@ import ccxt
 import sqlite3
 import logging
 import os
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from core.settings import get as cfg_get
 from core.config import BINANCE_API_KEY, BINANCE_SECRET_KEY
 
 logger = logging.getLogger(__name__)
+
+# ── CCXT Exchange Singleton ───────────────────────────────────────────────────
+_exchange_instance = None
+_exchange_lock = threading.Lock()
+
+def get_exchange() -> ccxt.binanceusdm:
+    """Returns cached instance, creates on first call (Singleton)."""
+    global _exchange_instance
+    with _exchange_lock:
+        if _exchange_instance is None:
+            _exchange_instance = ccxt.binanceusdm({
+                "apiKey":  BINANCE_API_KEY,
+                "secret":  BINANCE_SECRET_KEY,
+                "options": {"defaultType": "future"},
+                "enableRateLimit": True,
+            })
+    return _exchange_instance
+
+def _get_exchange():
+    """DEPRECATED: Use get_exchange() instead."""
+    return get_exchange()
 
 # ── Database ──────────────────────────────────────────────────────────────────
 DB_PATH = os.path.join(os.path.dirname(__file__), "auto_trade.db")
@@ -83,6 +105,21 @@ def _migrate_db():
         ("trail_phase",   "INTEGER DEFAULT 0"),
         ("extreme_price", "REAL    DEFAULT 0"),
         ("initial_sl",    "REAL    DEFAULT 0"),
+        ("tp1_filled_at", "TEXT"),
+        ("tp1_fill_price","REAL"),
+        ("tp1_fill_qty",  "REAL"),
+        ("tp2_filled_at", "TEXT"),
+        ("tp2_fill_price","REAL"),
+        ("tp2_fill_qty",  "REAL"),
+        ("tp3_price",     "REAL DEFAULT 0"),
+        ("tp3_order_id",  "TEXT"),
+        ("tp3_filled_at", "TEXT"),
+        ("tp3_fill_price","REAL"),
+        ("tp3_fill_qty",  "REAL"),
+        ("tp4_order_id",  "TEXT"),
+        ("tp4_filled_at", "TEXT"),
+        ("tp4_fill_price","REAL"),
+        ("tp4_fill_qty",  "REAL"),
     ]
     with _conn() as c:
         for col, defn in new_cols:
@@ -93,18 +130,6 @@ def _migrate_db():
                 pass  # Kolom sudah ada
 
 _migrate_db()
-
-
-
-# ── CCXT Exchange ─────────────────────────────────────────────────────────────
-def _get_exchange() -> ccxt.binanceusdm:
-    """Buat instance ccxt Binance USDT-M Futures."""
-    return ccxt.binanceusdm({
-        "apiKey":  BINANCE_API_KEY,
-        "secret":  BINANCE_SECRET_KEY,
-        "options": {"defaultType": "future"},
-        "enableRateLimit": True,
-    })
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def _symbol_futures(symbol: str) -> str:
@@ -152,6 +177,7 @@ def open_auto_trade(
     sl_price: float,
     tp1_price: float,
     tp2_price: float,
+    tp3_price: float = 0,
 ) -> dict:
     """
     Buka posisi nyata di Binance Futures:
@@ -248,14 +274,47 @@ def open_auto_trade(
             notes = "SL_FAILED"
 
         # ── 6. TP order(s) ────────────────────────────────────────────────────
-        tp1_order_id = ""
-        tp2_order_id = ""
+        tp1_order_id = ""; tp2_order_id = ""; tp3_order_id = ""; tp4_order_id = ""
         tp_side      = "sell" if direction == "LONG" else "buy"
 
         tp1_rounded = _round_price(tp1_price, tick_size)
         tp2_rounded = _round_price(tp2_price, tick_size)
+        tp3_rounded = _round_price(tp3_price, tick_size) if tp3_price > 0 else 0
 
-        if tp_partial == "TP1":
+        if tp_partial == "30_30_30_10":
+            # 30% @ TP1, 30% @ TP2, 30% @ TP3, 10% trail to TP4
+            q30 = _round_qty(quantity * 0.3, amount_step)
+            q10 = _round_qty(quantity - (q30 * 3), amount_step)
+            
+            # TP1
+            if q30 > 0:
+                try:
+                    o1 = ex.create_order(sym_futures, "limit", tp_side, q30, tp1_rounded, params={"reduceOnly": True})
+                    tp1_order_id = str(o1.get("id", ""))
+                except Exception as e: logger.error(f"TP1 FAIL: {e}")
+            # TP2
+            if q30 > 0:
+                try:
+                    o2 = ex.create_order(sym_futures, "limit", tp_side, q30, tp2_rounded, params={"reduceOnly": True})
+                    tp2_order_id = str(o2.get("id", ""))
+                except Exception as e: logger.error(f"TP2 FAIL: {e}")
+            # TP3
+            if q30 > 0 and tp3_rounded > 0:
+                try:
+                    o3 = ex.create_order(sym_futures, "limit", tp_side, q30, tp3_rounded, params={"reduceOnly": True})
+                    tp3_order_id = str(o3.get("id", ""))
+                except Exception as e: logger.error(f"TP3 FAIL: {e}")
+            # TP4 is trailing, no order placed now.
+            logger.info(f"[AutoTrade] 30/30/30/10 orders placed. OIDs: {tp1_order_id}, {tp2_order_id}, {tp3_order_id}")
+
+        elif tp_partial == "100_TP1":
+            try:
+                o1 = ex.create_order(sym_futures, "limit", tp_side, quantity, tp1_rounded, params={"reduceOnly": True})
+                tp1_order_id = str(o1.get("id", ""))
+                logger.info(f"[AutoTrade] 100% TP1 order #{tp1_order_id} @ {tp1_rounded}")
+            except Exception as e: logger.error(f"100_TP1 FAIL: {e}")
+
+        elif tp_partial == "TP1" or tp_partial == "50_50":
             # Partial 50% di TP1, sisa 50% di TP2
             qty_tp1 = _round_qty(quantity * 0.5, amount_step)
             qty_tp2 = _round_qty(quantity - qty_tp1, amount_step)
@@ -327,15 +386,15 @@ def open_auto_trade(
         with _conn() as c:
             cur = c.execute("""
                 INSERT INTO auto_trades
-                (symbol, direction, entry_price, sl_price, tp1_price, tp2_price,
+                (symbol, direction, entry_price, sl_price, tp1_price, tp2_price, tp3_price,
                  margin_usd, leverage, quantity, position_usd, tp_partial,
-                 entry_order_id, sl_order_id, tp1_order_id, tp2_order_id,
+                 entry_order_id, sl_order_id, tp1_order_id, tp2_order_id, tp3_order_id,
                  status, opened_at, notes, initial_sl, trail_phase)
-                VALUES (?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?, 'OPEN', ?, ?, ?, ?)
+                VALUES (?,?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?,?, 'OPEN', ?, ?, ?, ?)
             """, (
-                symbol, direction, filled_price, sl_price, tp1_price, tp2_price,
+                symbol, direction, filled_price, sl_price, tp1_price, tp2_price, tp3_price,
                 margin_usd, leverage, quantity, position_usd, tp_partial,
-                entry_order_id, sl_order_id, tp1_order_id, tp2_order_id,
+                entry_order_id, sl_order_id, tp1_order_id, tp2_order_id, tp3_order_id,
                 datetime.now(timezone.utc).isoformat(), notes, sl_price, 0
             ))
             trade_id = cur.lastrowid
@@ -355,6 +414,7 @@ def open_auto_trade(
             "sl_order_id": sl_order_id,
             "tp1_order_id": tp1_order_id,
             "tp2_order_id": tp2_order_id,
+            "tp3_order_id": tp3_order_id,
         }
 
     except ccxt.AuthenticationError:
@@ -435,102 +495,60 @@ def sync_auto_trades() -> dict:
 
                 # 2. Cek apakah TP orders telah dieksekusi
                 if not is_closed:
-                    if tp_partial in ("FULL_TP1", "TP1") and tp1_id and str(tp1_id) not in open_order_ids:
-                        try:
-                            order_info = ex.fetch_order(tp1_id, sym_futures)
-                            if order_info.get("status") in ("closed", "filled"):
-                                if tp_partial == "FULL_TP1":
-                                    is_closed = True
-                                    exit_reason = "TP"
-                                elif tp_partial == "TP1":
-                                    # Break-Even Auto Move!
-                                    # Cek jika trail_phase < 1 (belum dipindah ke break-even)
-                                    current_phase = int(t.get("trail_phase") or 0)
-                                    if current_phase < 1:
-                                        logger.info(f"[AutoTrade] TP1 filled for #{t['id']} {t['symbol']}. Moving SL to break-even.")
-                                        
-                                        # 1. Cancel old SL order
-                                        old_sl_id = t.get("sl_order_id")
-                                        if old_sl_id and str(old_sl_id) != "FAILED":
-                                            try:
-                                                ex.cancel_order(old_sl_id, sym_futures)
-                                                logger.info(f"[AutoTrade] Cancelled old SL {old_sl_id}")
-                                            except Exception as ce:
-                                                logger.warning(f"[AutoTrade] Gagal batalkan SL lama {old_sl_id}: {ce}")
-                                        
-                                        # 2. Hitung harga Break-Even (entry_price) dan rounded
-                                        market = ex.markets.get(sym_futures, {})
-                                        tick = float(market.get("precision", {}).get("price", 0.0001))
-                                        dec = max(0, -int(math.floor(math.log10(tick)))) if tick > 0 else 4
-                                        entry_rounded = round(round(float(t["entry_price"]) / tick) * tick, dec)
-                                        
-                                        # Hitung remaining quantity (50% dari original)
-                                        amount_step = float(market.get("limits", {}).get("amount", {}).get("min", 0.001))
-                                        qty_tp1 = _round_qty(float(t["quantity"]) * 0.5, amount_step)
-                                        remaining_qty = _round_qty(float(t["quantity"]) - qty_tp1, amount_step)
-                                        
-                                        # Pasang order Stop Loss baru di entry price
-                                        sl_side = "sell" if t["direction"] == "LONG" else "buy"
-                                        try:
-                                            new_sl_order = ex.create_order(
-                                                symbol=sym_futures,
-                                                type="stop_market",
-                                                side=sl_side,
-                                                amount=remaining_qty,
-                                                params={"stopPrice": entry_rounded, "reduceOnly": True}
-                                            )
-                                            new_sl_id = str(new_sl_order.get("id", ""))
-                                            
-                                            # Update DB
-                                            with _conn() as conn:
-                                                conn.execute("""
-                                                    UPDATE auto_trades SET
-                                                    sl_price=?, sl_order_id=?, trail_phase=1
-                                                    WHERE id=?
-                                                """, (entry_rounded, new_sl_id, t["id"]))
-                                            
-                                            # Update local variables for sync iteration
-                                            t["sl_price"] = entry_rounded
-                                            t["sl_order_id"] = new_sl_id
+                    tp_check_list = [
+                        ("tp1_order_id", tp1_id, "TP1"),
+                        ("tp2_order_id", tp2_id, "TP2"),
+                        ("tp3_order_id", tp3_id, "TP3")
+                    ]
+                    
+                    for oid_key, oid, label in tp_check_list:
+                        if oid and str(oid) not in open_order_ids:
+                            try:
+                                order_info = ex.fetch_order(oid, sym_futures)
+                                if order_info.get("status") in ("closed", "filled"):
+                                    # If it's a full TP mode, trade is closed
+                                    if tp_partial in ("FULL_TP1", "FULL_TP2", "100_TP1"):
+                                        is_closed = True
+                                        exit_reason = "TP"
+                                        break
+                                    
+                                    # If it's partial, we might need to move BE or update status
+                                    # For 30/30/30/10, TP1 and TP2 fills should trigger BE move if not already moved
+                                    if label in ("TP1", "TP2") and tp_partial in ("TP1", "30_30_30_10", "50_50"):
+                                        current_phase = int(t.get("trail_phase") or 0)
+                                        if current_phase < 1:
+                                            logger.info(f"[AutoTrade] {label} filled for #{t['id']} {t['symbol']}. Moving SL to break-even.")
+                                            # Move BE logic...
+                                            # (I'll extract this to a helper or just keep it here)
+                                            _move_be(ex, t, sym_futures, pos_amt)
+                                            # Update local phase to avoid double move
                                             t["trail_phase"] = 1
-                                            
-                                            # Kirim notifikasi Telegram
-                                            notify_msg = (
-                                                f"📈 <b>BREAK-EVEN ACTIVATED (REAL)</b> 📈\n"
-                                                f"Pair      : <code>{t['symbol']}</code>\n"
-                                                f"Reason    : TP1 Hit (${float(t['tp1_price']):.5f})\n"
-                                                f"SL Moved  : ${entry_rounded:.5f} (Entry)"
-                                            )
-                                            
-                                            from core.config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
-                                            if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
-                                                import requests
-                                                try:
-                                                    requests.post(
-                                                        f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-                                                        json={
-                                                            "chat_id": TELEGRAM_CHAT_ID,
-                                                            "text": notify_msg,
-                                                            "parse_mode": "HTML"
-                                                        },
-                                                        timeout=5
-                                                    )
-                                                except Exception as tg_err:
-                                                    logger.warning(f"Telegram notify break-even failed: {tg_err}")
-                                                    
-                                        except Exception as se:
-                                            logger.error(f"[AutoTrade] Gagal menempatkan SL Break-Even baru: {se}")
-                        except Exception as e:
-                            logger.warning(f"[Sync] Gagal fetch TP1 order {tp1_id}: {e}")
+                                    
+                                    # If TP3 hit in 30/30/30/10, move to trailing phase
+                                    if label == "TP3" and tp_partial == "30_30_30_10":
+                                        current_phase = int(t.get("trail_phase") or 0)
+                                        if current_phase < 2:
+                                            logger.info(f"[AutoTrade] TP3 filled for #{t['id']} {t['symbol']}. Moving to Trailing Phase.")
+                                            t["trail_phase"] = 2
+                                            with _conn() as conn:
+                                                conn.execute("UPDATE auto_trades SET trail_phase=2 WHERE id=?", (t["id"],))
 
-                    if tp_partial in ("FULL_TP2", "TP1") and tp2_id and str(tp2_id) not in open_order_ids:
-                        try:
-                            order_info = ex.fetch_order(tp2_id, sym_futures)
-                            if order_info.get("status") in ("closed", "filled"):
-                                is_closed = True
-                                exit_reason = "TP"
-                        except Exception as e:
-                            logger.warning(f"[Sync] Gagal fetch TP2 order {tp2_id}: {e}")
+                                    # Note: TP fills need to be recorded in DB columns (tp1_filled_at, etc.)
+                                    # The ticket says tp3_filled_at, tp3_fill_price, etc.
+                                    # I should update the DB with fill info
+                                    _record_tp_fill(t["id"], label, order_info)
+
+                            except Exception as e:
+                                logger.warning(f"[Sync] Gagal fetch {label} order {oid}: {e}")
+
+                if not is_closed and tp_partial == "TP2" and tp2_id and str(tp2_id) not in open_order_ids:
+                    # Legacy check for TP2-only mode
+                    try:
+                        order_info = ex.fetch_order(tp2_id, sym_futures)
+                        if order_info.get("status") in ("closed", "filled"):
+                            # This was 50% TP2, sisa manual. Status stays OPEN but record fill.
+                            _record_tp_fill(t["id"], "TP2", order_info)
+                    except Exception: pass
 
             # ── Proses jika posisi atau trade spesifik ini terdeteksi tutup ───
             if is_closed:
@@ -627,21 +645,8 @@ def sync_auto_trades() -> dict:
                                 f"Exit Price: ${rx:.5f}\n"
                                 f"PnL       : <b>${pnl:.2f} ({pp:.2f}%)</b>"
                             )
-                            from core.config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
-                            if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
-                                import requests
-                                try:
-                                    requests.post(
-                                        f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-                                        json={
-                                            "chat_id": TELEGRAM_CHAT_ID,
-                                            "text": notify_msg,
-                                            "parse_mode": "HTML"
-                                        },
-                                        timeout=5
-                                    )
-                                except Exception as tg_err:
-                                    logger.warning(f"Telegram notify max hold failed: {tg_err}")
+                            from core.notifications import send_telegram_sync
+                            send_telegram_sync(notify_msg)
                                     
                             logger.info(f"[Sync] #{t['id']} {t['symbol']} MAX_HOLD PnL:${pnl:.2f}")
                             closed_count += 1
@@ -656,7 +661,7 @@ def sync_auto_trades() -> dict:
                         continue
 
                     atr           = get_atr(ex, sym_futures, "15m", 14)
-                    ohlcv         = ex.fetch_ohlcv(sym_futures, "15m", limit=20)
+                    ohlcv         = ex.fetch_ohlcv(sym_futures, "15m", limit=30)
                     direction     = t["direction"]
                     current_sl    = float(t["sl_price"])
                     initial_sl    = float(t.get("initial_sl") or t["sl_price"])
@@ -664,12 +669,30 @@ def sync_auto_trades() -> dict:
                     extreme_price = float(t.get("extreme_price") or t.get("entry_price") or current_price)
 
                     extreme_price = update_extreme_price(direction, extreme_price, current_price)
-                    pb_info       = detect_pullback(ohlcv, direction, extreme_price, current_price, atr)
-                    result        = calc_smart_sl(direction, float(t["entry_price"]),
-                                                  current_price, current_sl, trail_phase,
-                                                  extreme_price, atr, initial_sl, pb_info)
-                    new_sl    = result["new_sl"]
-                    new_phase = result["new_phase"]
+                    
+                    from execution.smart_sl import calculate_adaptive_trailing, apply_time_decay_sl
+                    
+                    # Time Decay SL (Function 4.2)
+                    new_sl_decay, decay_action = apply_time_decay_sl(t, current_sl, atr, current_price)
+                    if decay_action == "force_close":
+                        logger.info(f"[AutoTrade] Force closing {t['symbol']} due to time decay.")
+                        # Reuse manual close logic or similar
+                        close_auto_trade_manual(t["id"], current_price)
+                        closed_count += 1
+                        continue
+                    
+                    # Adaptive Trailing (Function 4.1)
+                    if trail_phase >= PHASE_TRAILING:
+                        new_sl = calculate_adaptive_trailing(t['symbol'], new_sl_decay, current_price, extreme_price, extreme_price, ohlcv, direction)
+                    else:
+                        pb_info = detect_pullback(ohlcv, direction, extreme_price, current_price, atr)
+                        result  = calc_smart_sl(direction, float(t["entry_price"]),
+                                                current_price, new_sl_decay, trail_phase,
+                                                extreme_price, atr, initial_sl, pb_info)
+                        new_sl    = result["new_sl"]
+                        new_phase = result["new_phase"]
+                        if new_phase != trail_phase:
+                            trail_phase = new_phase
 
                     if new_sl != current_sl and new_sl > 0:
                         old_sl_id = t.get("sl_order_id")
@@ -685,22 +708,23 @@ def sync_auto_trades() -> dict:
                         dec      = max(0, -int(math.floor(math.log10(tick)))) if tick > 0 else 4
                         sl_round = round(round(new_sl / tick) * tick, dec)
 
+                        # Adjust quantity for SL order based on current pos_amt
                         new_sl_order = ex.create_order(sym_futures, "stop_market", sl_side,
-                            float(t["quantity"]),
+                            pos_amt,
                             params={"stopPrice": sl_round, "reduceOnly": True})
                         new_sl_id = str(new_sl_order.get("id", ""))
                         with _conn() as c:
                             c.execute("""UPDATE auto_trades SET
                                 sl_price=?, sl_order_id=?, trail_phase=?, extreme_price=?
                                 WHERE id=?""",
-                                (new_sl, new_sl_id, new_phase, extreme_price, t["id"]))
+                                (new_sl, new_sl_id, trail_phase, extreme_price, t["id"]))
                         logger.info(f"[Sync] 📈 SmartSL {t['symbol']}: {current_sl:.5f}→{new_sl:.5f} "
-                                    f"p:{trail_phase}→{new_phase} | {result['reason']}")
+                                    f"p:{t['trail_phase']}→{trail_phase} | {decay_action}")
                     else:
-                        if new_phase != trail_phase or abs(extreme_price - float(t.get("extreme_price") or 0)) > 0.0001:
+                        if trail_phase != int(t.get("trail_phase") or 0) or abs(extreme_price - float(t.get("extreme_price") or 0)) > 0.0001:
                             with _conn() as c:
                                 c.execute("UPDATE auto_trades SET trail_phase=?, extreme_price=? WHERE id=?",
-                                          (new_phase, extreme_price, t["id"]))
+                                          (trail_phase, extreme_price, t["id"]))
                 except Exception as e:
                     logger.debug(f"[Sync] SmartSL skip {t['symbol']}: {e}")
 
@@ -855,6 +879,55 @@ def get_futures_balance() -> dict:
         return {"ok": False, "error": str(e)}
 
 # ── Internal helper ───────────────────────────────────────────────────────────
+def _move_be(ex, t, sym_futures, pos_amt):
+    """Pindah SL ke Entry (Break-Even)."""
+    import math
+    try:
+        # 1. Cancel old SL order
+        old_sl_id = t.get("sl_order_id")
+        if old_sl_id and str(old_sl_id) != "FAILED":
+            try: ex.cancel_order(old_sl_id, sym_futures)
+            except Exception: pass
+        
+        # 2. Setup BE SL
+        market = ex.markets.get(sym_futures, {})
+        tick = float(market.get("precision", {}).get("price", 0.0001))
+        dec = max(0, -int(math.floor(math.log10(tick)))) if tick > 0 else 4
+        entry_rounded = round(round(float(t["entry_price"]) / tick) * tick, dec)
+        
+        sl_side = "sell" if t["direction"] == "LONG" else "buy"
+        new_sl_order = ex.create_order(
+            symbol=sym_futures,
+            type="stop_market",
+            side=sl_side,
+            amount=pos_amt,
+            params={"stopPrice": entry_rounded, "reduceOnly": True}
+        )
+        new_sl_id = str(new_sl_order.get("id", ""))
+        
+        with _conn() as conn:
+            conn.execute("UPDATE auto_trades SET sl_price=?, sl_order_id=?, trail_phase=1 WHERE id=?", 
+                         (entry_rounded, new_sl_id, t["id"]))
+        
+        from core.notifications import send_telegram_sync
+        send_telegram_sync(f"📈 <b>BE ACTIVATED (REAL)</b>: {t['symbol']} @ {entry_rounded}")
+    except Exception as e:
+        logger.error(f"[AutoTrade] _move_be failed: {e}")
+
+def _record_tp_fill(trade_id, label, order_info):
+    """Catat detail eksekusi TP ke database."""
+    try:
+        fill_price = float(order_info.get("average") or order_info.get("price") or 0)
+        fill_qty = float(order_info.get("filled") or 0)
+        filled_at = datetime.now(timezone.utc).isoformat()
+        
+        col_prefix = label.lower() # tp1, tp2, tp3
+        with _conn() as conn:
+            conn.execute(f"UPDATE auto_trades SET {col_prefix}_fill_price=?, {col_prefix}_fill_qty=?, {col_prefix}_filled_at=? WHERE id=?",
+                         (fill_price, fill_qty, filled_at, trade_id))
+    except Exception as e:
+        logger.error(f"[AutoTrade] _record_tp_fill failed: {e}")
+
 def _fail(msg: str) -> dict:
     logger.error(f"[AutoTrade] FAILED: {msg}")
     return {"ok": False, "error": msg}

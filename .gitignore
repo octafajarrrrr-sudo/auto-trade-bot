@@ -19,3 +19,7 @@ trades.db
 # Runtime state
 risk_state.json
 settings.json
+
+# Backups
+*.bak_*
+*.bak

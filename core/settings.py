@@ -2,13 +2,13 @@
 SETTINGS — Persistent bot configuration (no script editing needed)
 Disimpan di settings.json, diubah via Telegram commands.
 """
-import json, os
+import json, os, threading
 
 SETTINGS_FILE = os.path.join(os.path.dirname(__file__), "settings.json")
 
 DEFAULTS = {
     "min_mcap_usd":    50_000_000,
-    "min_score":       12,
+    "min_score":       13,  # Tuned from run_20260603_104613. Was 12. Top config improved WR.
     "mod_score":       8,
     "scan_interval_h": 4,
     "top_n_signals":   2,
@@ -29,9 +29,43 @@ DEFAULTS = {
     "margin_type":        "percentage",
     "margin_value":       5.0,
     "leverage":           5,
-    "tp_partial":         "TP1",
+    "tp_partial":         "30_30_30_10",  # C2 production default: 30/30/30/10 partial exits
     "max_holding_hours":  48,
-    "max_sl_pct":         0.025,
+    "max_sl_pct":         0.025,  # Confirmed optimal from run_20260603_104613.
+    "min_rr":             2.5,    # Was 2.0. Top config improved avg winner R-multiple.
+
+    # ── Paper Trade ──────────────────────────────────────────────
+    "paper_slippage_pct":   0.0005,
+    "paper_commission_pct": 0.0004,
+
+    # ── Phase 2 filters ──────────────────────────────────────────
+    "volatility_filter_enabled": True,
+    "min_atr_pct": 0.005,
+    "max_atr_pct": 0.08,
+    "session_filter_enabled": True,
+    "regime_filter_enabled": True,
+    "liquidity_tier_enabled": True,
+    "trade_tier3": False,
+    "confluence_boost_enabled": True,
+
+    # ── Phase 3 position sizing ──────────────────────────────────
+    "portfolio_risk_cap_pct": 3.0,
+    "dynamic_risk_enabled": True,
+    "kelly_sizing_enabled": False,
+
+    # ── Phase 4 — Smart SL Refinement ────────────────────────────
+    "adaptive_trailing_enabled": True,
+    "time_decay_sl_enabled": True,
+
+    # ── Phase 5 — Safety Filters ─────────────────────────────────
+    "catalyst_blacklist_enabled": True,
+    "catalyst_blacklist_hours": 24,
+    "min_listing_days": 30,
+    "min_vol_24h_usd": 5000000,
+    "extreme_funding_threshold": 0.001,
+
+    # ── Phase 5c — Weekly Drift Check ────────────────────────────
+    "weekly_drift_check_enabled": True,
 }
 
 PRESETS = {
@@ -42,55 +76,63 @@ PRESETS = {
 
 # In-memory cache — hindari baca file JSON setiap panggilan get()
 _cache: dict | None = None
+_lock = threading.RLock()
+_cache_mtime = 0
 
 def load() -> dict:
-    global _cache
-    if _cache is not None:
-        return _cache.copy()
-    
-    cfg = DEFAULTS.copy()
-    if os.path.exists(SETTINGS_FILE):
-        try:
-            with open(SETTINGS_FILE) as f:
-                saved = json.load(f)
-            cfg.update(saved)
-        except Exception:
-            pass
-            
-    # Apply presets based on scoring_mode
-    mode = cfg.get("scoring_mode", "intraday")
-    if mode in PRESETS:
-        # We only apply preset values if they are NOT in saved, 
-        # OR if we want them to ALWAYS override.
-        # "apply the preset values when scoring_mode changes" 
-        # suggests it's a one-time thing or a forced state.
-        # To strictly follow "when it changes", we'd need to know the previous state.
-        # But usually in these bots, the mode controls the TFs.
-        cfg.update(PRESETS[mode])
+    global _cache, _cache_mtime
+    with _lock:
+        current_mtime = 0
+        if os.path.exists(SETTINGS_FILE):
+            current_mtime = os.path.getmtime(SETTINGS_FILE)
         
-    _cache = cfg
-    return _cache.copy()
+        if _cache is not None and current_mtime <= _cache_mtime:
+            return _cache.copy()
+        
+        cfg = DEFAULTS.copy()
+        if os.path.exists(SETTINGS_FILE):
+            try:
+                with open(SETTINGS_FILE) as f:
+                    saved = json.load(f)
+                cfg.update(saved)
+                _cache_mtime = current_mtime
+            except Exception:
+                pass
+                
+        # Apply presets based on scoring_mode
+        mode = cfg.get("scoring_mode", "intraday")
+        if mode in PRESETS:
+            cfg.update(PRESETS[mode])
+            
+        _cache = cfg
+        return _cache.copy()
 
 def save(cfg: dict):
-    global _cache
-    _cache = {**DEFAULTS, **cfg}
-    with open(SETTINGS_FILE, "w") as f:
-        json.dump(_cache, f, indent=2)
+    global _cache, _cache_mtime
+    with _lock:
+        _cache = {**DEFAULTS, **cfg}
+        with open(SETTINGS_FILE, "w") as f:
+            json.dump(_cache, f, indent=2)
+        if os.path.exists(SETTINGS_FILE):
+            _cache_mtime = os.path.getmtime(SETTINGS_FILE)
 
 def get(key: str):
-    return load().get(key, DEFAULTS.get(key))
+    with _lock:
+        return load().get(key, DEFAULTS.get(key))
 
 def set_val(key: str, value):
-    cfg = load()
-    cfg[key] = value
-    save(cfg)
-    return cfg
+    with _lock:
+        cfg = load()
+        cfg[key] = value
+        save(cfg)
+        return cfg
 
 def reset():
-    global _cache
-    _cache = DEFAULTS.copy()
-    save(_cache.copy())
-    return _cache.copy()
+    global _cache, _cache_mtime
+    with _lock:
+        _cache = DEFAULTS.copy()
+        save(_cache.copy())
+        return _cache.copy()
 
 def summary() -> str:
     cfg  = load()

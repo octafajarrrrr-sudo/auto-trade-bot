@@ -1,7 +1,7 @@
 import os
 import sqlite3
 import time
-from flask import Flask, jsonify
+from flask import Flask, jsonify, render_template
 from dotenv import load_dotenv
 
 load_dotenv('/home/ubuntu/auto-trade-bot/.env')
@@ -56,8 +56,111 @@ def _get_binance_data():
 
 @app.route('/')
 def index():
-    return HTML
+    # Inject monitoring link into the institutional HTML
+    modified_html = HTML.replace(
+        'Dashboard</h3>',
+        'Dashboard <a href="/monitoring" style="font-size:12px; margin-left:15px; color:#58a6ff; text-decoration:none;">[Monitoring]</a></h3>'
+    )
+    return modified_html
 
+@app.route('/monitoring')
+def monitoring():
+    return render_template('monitoring.html')
+
+@app.route('/api/metrics')
+def api_metrics():
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    
+    # Paths
+    JOURNAL_DB = os.path.join(os.path.dirname(__file__), 'core', 'journal.db')
+    
+    def compute_stats(rows):
+        if not rows: return {"winrate_pct":0, "profit_factor":0, "expectancy_r":0, "max_drawdown_pct":0, "total_trades":0}
+        all_closed = len(rows)
+        wins = [r for r in rows if (r['pnl_pct'] or 0) > 0]
+        losses = [r for r in rows if (r['pnl_pct'] or 0) <= 0]
+        wr = (len(wins)/all_closed*100)
+        
+        gross_profit = sum((r['pnl_pct'] or 0) for r in wins)
+        gross_loss = abs(sum((r['pnl_pct'] or 0) for r in losses))
+        pf = gross_profit / gross_loss if gross_loss > 0 else gross_profit
+        
+        # Expectancy in %
+        avg_pnl = sum((r['pnl_pct'] or 0) for r in rows) / all_closed
+        
+        # Max Drawdown
+        cum_pnl = 0
+        peak = 0
+        max_dd = 0
+        for r in rows:
+            cum_pnl += (r['pnl_pct'] or 0)
+            if cum_pnl > peak: peak = cum_pnl
+            dd = peak - cum_pnl
+            if dd > max_dd: max_dd = dd
+            
+        return {
+            "winrate_pct": round(wr, 1),
+            "profit_factor": round(pf, 2),
+            "expectancy_r": round(avg_pnl, 2),
+            "max_drawdown_pct": round(max_dd, 2),
+            "total_trades": all_closed
+        }
+
+    res = {}
+    try:
+        conn = sqlite3.connect(JOURNAL_DB)
+        conn.row_factory = sqlite3.Row
+        
+        now = datetime.now(timezone.utc)
+        
+        def get_rows(days=None):
+            if days:
+                cutoff = (now - timedelta(days=days)).isoformat()
+                return conn.execute("SELECT pnl_pct FROM signals WHERE exit_ts > ? AND status NOT IN ('RUNNING','CANCELLED')", (cutoff,)).fetchall()
+            return conn.execute("SELECT pnl_pct FROM signals WHERE status NOT IN ('RUNNING','CANCELLED')").fetchall()
+
+        res["period_7d"] = compute_stats(get_rows(7))
+        res["period_30d"] = compute_stats(get_rows(30))
+        res["period_all_time"] = compute_stats(get_rows())
+        
+        sym_rows = conn.execute("""
+            SELECT symbol, COUNT(*) as trades, 
+                   SUM(CASE WHEN pnl_pct > 0 THEN 1 ELSE 0 END) as wins,
+                   SUM(IFNULL(pnl_pct, 0)) as net_pnl
+            FROM signals WHERE status NOT IN ('RUNNING','CANCELLED')
+            GROUP BY symbol ORDER BY net_pnl DESC LIMIT 10
+        """).fetchall()
+        res["per_symbol"] = [
+            {"symbol": r[0], "trades": r[1], "wr": (r[2]/r[1]*100) if r[1]>0 else 0, "net_r": r[3]}
+            for r in sym_rows
+        ]
+        
+        cutoff_7d = (now - timedelta(days=7)).isoformat()
+        rej_rows = conn.execute("SELECT filter_name, COUNT(*) FROM signal_rejections WHERE ts > ? GROUP BY filter_name", (cutoff_7d,)).fetchall()
+        res["filter_rejections_7d"] = {r[0]: r[1] for r in rej_rows}
+        
+        eq_rows = conn.execute("SELECT ts, pnl_pct FROM signals WHERE status NOT IN ('RUNNING','CANCELLED') ORDER BY ts ASC").fetchall()
+        cum = 0
+        res["equity_curve"] = []
+        for r in eq_rows:
+            cum += (r[1] or 0)
+            res["equity_curve"].append({"ts": r[0], "cumulative": round(cum, 2)})
+            
+        conn.close()
+    except Exception as e:
+        print(f"Metrics Error: {e}")
+
+    pos, _, _ = _get_binance_data()
+    res["open_positions"] = []
+    for p in pos:
+        res["open_positions"].append({
+            "symbol": p["symbol"], "direction": p["direction"],
+            "entry": p["entry"], "current": p["mark"],
+            "pnl_pct": p["pnl_pct"], "age_hours": 0
+        })
+        
+    return jsonify(res)
 
 @app.route('/api/data')
 def api_data():
@@ -67,21 +170,16 @@ def api_data():
     history = []
     curve = []
     try:
-        import sqlite3
-        DB = '/home/ubuntu/auto-trade-bot/execution/auto_trade.db'
-        conn = sqlite3.connect(DB)
+        AUTO_DB = os.path.join(os.path.dirname(__file__), 'execution', 'auto_trade.db')
+        conn = sqlite3.connect(AUTO_DB)
         conn.row_factory = sqlite3.Row
         
-        # Ambil history trade
         try:
             cur = conn.execute("SELECT * FROM auto_trades WHERE status != 'OPEN' ORDER BY closed_at DESC LIMIT 100")
             cols = [d[0] for d in cur.description]
             history = [dict(zip(cols,r)) for r in cur.fetchall()]
-        except Exception as e:
-            import traceback; traceback.print_exc()
-            history = []
+        except Exception: history = []
             
-        # Ambil data kurva secara terisolasi (jika tabel bermasalah, tidak crash)
         try:
             c_rows = conn.execute("""
                 SELECT closed_at, pnl_usd FROM auto_trades
@@ -90,71 +188,18 @@ def api_data():
             """).fetchall()
             total_closed_pnl = sum((r[1] or 0) for r in c_rows)
             starting_balance = round(final_balance - total_closed_pnl, 4)
-            if starting_balance < 0: starting_balance = max(1.0, final_balance * 0.3)
             cum_pnl = 0
-            # Raw points per trade
             raw_curve = []
             for r in c_rows:
                 cum_pnl = round(cum_pnl + (r[1] or 0), 4)
-                raw_curve.append({
-                    "timestamp": r[0],
-                    "pnl_usd": round(r[1] or 0, 4),
-                    "equity": round(starting_balance + cum_pnl, 4)
-                })
-            # 1D — 24 bucket jam dengan forward-fill
-            from datetime import datetime as dt2, timedelta as td2, timezone as tz2
-            now_utc = dt2.now(tz2.utc).replace(minute=0, second=0, microsecond=0)
-            buckets_24 = [(now_utc - td2(hours=23-i)) for i in range(24)]
-
-            # Build equity snapshot per jam (forward-fill dari raw_curve)
-            last_eq = starting_balance
-            bucket_equity = {}
-            rc_sorted = sorted(raw_curve, key=lambda x: x["timestamp"])
-            ri = 0
-            for bkt in buckets_24:
-                bkt_aware = bkt.replace(tzinfo=tz2.utc)
-                bkt_end = bkt_aware + td2(hours=1)
-                while ri < len(rc_sorted):
-                    try:
-                        ts_str = rc_sorted[ri]["timestamp"].replace(" ","T")
-                        ts_str = ts_str.split(".")[0]
-                        if "+" not in ts_str and "Z" not in ts_str:
-                            ts_str += "+00:00"
-                        ts_str = ts_str.replace("Z","+00:00")
-                        ts = dt2.fromisoformat(ts_str)
-                        if ts.tzinfo is None:
-                            ts = ts.replace(tzinfo=tz2.utc)
-                        if ts < bkt_end:
-                            last_eq = rc_sorted[ri]["equity"]
-                            ri += 1
-                        else:
-                            break
-                    except:
-                        ri += 1
-                bucket_equity[bkt_aware] = last_eq
-
-            curve_hourly = [{"timestamp": bkt.strftime("%Y-%m-%dT%H:00:00+00:00"), "equity": round(eq,4)}
-                            for bkt, eq in sorted(bucket_equity.items())]
-            # Tambah titik live sekarang dengan balance aktual
-            live_ts = dt2.now(tz2.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
-            live_eq = round(final_balance, 4)
-            if not curve_hourly or curve_hourly[-1]["equity"] != live_eq:
-                curve_hourly.append({"timestamp": live_ts, "equity": live_eq})
-            if not raw_curve or raw_curve[-1]["equity"] != live_eq:
-                raw_curve.append({"timestamp": live_ts, "equity": live_eq, "pnl_usd": 0})
-            curve = raw_curve
-            curve_1d = curve_hourly
-        except Exception as e:
-            print(f"Curve error: {e}")
-            curve = []; curve_1d = []
+                raw_curve.append({"timestamp": r[0], "pnl_usd": round(r[1] or 0, 4), "equity": round(starting_balance + cum_pnl, 4)})
             
+            curve = raw_curve
+        except Exception: curve = []
         conn.close()
-    except:
-        pass
+    except Exception: pass
 
-    # Hitung Win Rate & Profit Factor sederhana
-    win_rate = 0
-    profit_factor = 0
+    win_rate = 0; profit_factor = 0
     if history:
         wins = [h for h in history if (h.get('pnl_usd') or 0) > 0]
         losses = [h for h in history if (h.get('pnl_usd') or 0) <= 0]
@@ -163,15 +208,9 @@ def api_data():
         gross_loss = abs(sum(float(h['pnl_usd'] or 0) for h in losses))
         profit_factor = gross_profit / gross_loss if gross_loss > 0 else gross_profit
 
-    import time
     return jsonify({
-        "positions": positions, 
-        "total_margin": final_balance, 
-        "total_pnl": total_pnl,
-        "balance_free": balance_free, 
-        "history": history, 
-        "curve": curve,
-        "curve_1d": curve_1d if "curve_1d" in dir() else curve, 
+        "positions": positions, "total_margin": final_balance, "total_pnl": total_pnl,
+        "balance_free": balance_free, "history": history, "curve": curve,
         "kpi": {"wr": round(win_rate, 1), "pf": round(profit_factor, 2)},
         "time": time.strftime("%d %b %Y, %H:%M:%S WIB", time.gmtime(time.time() + 7*3600)),
     })
@@ -277,18 +316,6 @@ HTML = r"""<!DOCTYPE html>
                 <button class="btn border-secondary text-info active" onclick="window.tfFilter='ALL'; updateBtn(this); fetchData();">All</button>
             </div>
         </div>
-        <script>
-        window.tfFilter = 'ALL';
-        function updateBtn(btn) {
-            document.querySelectorAll('#tf-btns button').forEach(b => {
-                b.classList.remove('text-info', 'active');
-                b.classList.add('text-secondary');
-            });
-            btn.classList.remove('text-secondary');
-            btn.classList.add('text-info', 'active');
-            if (window._curve) buildChart(window.tfFilter === '1D' ? (window._curve1d||window._curve) : window._curve);
-        }
-        </script>
             <div class="curve-container"><canvas id="equityChart"></canvas></div>
         </div>
 
@@ -354,12 +381,11 @@ function fmtTs(ts) {
 }
 
 function groupCurve(points, intervalMs) {
-    // Group equity points by time interval, ambil equity terakhir per bucket
     const buckets = new Map();
     points.forEach(p => {
         const t = new Date(p.timestamp).getTime();
         const key = Math.floor(t / intervalMs) * intervalMs;
-        buckets.set(key, p.equity); // overwrite = ambil yang terbaru
+        buckets.set(key, p.equity); 
     });
     return Array.from(buckets.entries())
         .sort((a,b) => a[0]-b[0])
@@ -367,15 +393,15 @@ function groupCurve(points, intervalMs) {
 }
 
 function fmtLabel(ts, tf) {
-    const d = new Date(new Date(ts).getTime() + 7*3600*1000); // UTC → WIB
+    const d = new Date(new Date(ts).getTime() + 7*3600*1000); 
     const pad = n => String(n).padStart(2,'0');
     const mon = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
     const hhmm = pad(d.getUTCHours())+':'+pad(d.getUTCMinutes());
     const ddmon = mon[d.getUTCMonth()]+' '+pad(d.getUTCDate());
-    if (tf==='1D') return pad(d.getUTCHours())+':00';          // 00:00 - 23:00
-    if (tf==='7D') return ddmon+' '+pad(d.getUTCHours())+'h';  // May 18 08h
-    if (tf==='1M') return ddmon;                                // May 18
-    if (tf==='1Y') return ddmon;                                // May 18 (week start)
+    if (tf==='1D') return pad(d.getUTCHours())+':00';          
+    if (tf==='7D') return ddmon+' '+pad(d.getUTCHours())+'h';  
+    if (tf==='1M') return ddmon;                                
+    if (tf==='1Y') return ddmon;                                
     return ddmon;
 }
 
@@ -384,7 +410,6 @@ function buildChart(rawCurve) {
     const nowTime = Date.now();
     const tf = window.tfFilter || 'ALL';
 
-    // Filter berdasarkan periode
     const msMap = {'1D':864e5,'7D':7*864e5,'1M':30*864e5,'1Y':365*864e5};
     let filtered;
     if (tf === 'ALL') {
@@ -397,7 +422,6 @@ function buildChart(rawCurve) {
         });
     }
     if (!filtered.length) {
-        // Tampilkan pesan kosong jika tidak ada data di periode ini
         const ctx2 = document.getElementById('equityChart').getContext('2d');
         const W = ctx2.canvas.offsetWidth || 500;
         if (equityChart) equityChart.destroy();
@@ -406,13 +430,12 @@ function buildChart(rawCurve) {
         return;
     }
 
-    // Group per interval sesuai period
     const intervalMap = {
-        '1D':  null,             // sudah per jam dari backend (24 bar)
-        '7D':  8*3600*1000,      // per 8 jam
-        '1M':  24*3600*1000,     // per hari
-        '1Y':  7*24*3600*1000,   // per minggu
-        'ALL': 24*3600*1000,     // per hari
+        '1D':  null,             
+        '7D':  8*3600*1000,      
+        '1M':  24*3600*1000,     
+        '1Y':  7*24*3600*1000,   
+        'ALL': 24*3600*1000,     
     };
     const interval = intervalMap[tf];
     const grouped = interval ? groupCurve(filtered, interval) : filtered;
@@ -425,7 +448,6 @@ function buildChart(rawCurve) {
 
     const ctx = document.getElementById('equityChart').getContext('2d');
     const grad = ctx.createLinearGradient(0,0,0,280);
-    // Polymarket-style gradient — tebal di atas, transparan di bawah
     const rgb = isUp ? '63,185,80' : '248,81,73';
     grad.addColorStop(0,   `rgba(${rgb},0.18)`);
     grad.addColorStop(0.5, `rgba(${rgb},0.06)`);
@@ -511,7 +533,6 @@ async function fetchData() {
         wrEl.style.color = wr >= 50 ? '#3fb950' : '#f85149';
         document.getElementById('total-margin').innerText = fmtUSD.format(total_margin);
         
-        
         const pnlEl = document.getElementById('total-pnl');
         pnlEl.innerText = (total_pnl > 0 ? '+' : '') + fmtUSD.format(total_pnl);
         pnlEl.className = `summary-value text-numeric ${total_pnl >= 0 ? 'pnl-positive' : 'pnl-negative'}`;
@@ -571,9 +592,7 @@ async function fetchData() {
         }
 
         window._curve = curve;
-        window._curve1d = data.curve_1d && data.curve_1d.length ? data.curve_1d : curve;
-        const useCurve = window.tfFilter === '1D' ? window._curve1d : window._curve;
-        buildChart(useCurve);
+        buildChart(curve);
         document.getElementById('refresh-time').innerHTML = `<span style="display:inline-block; width:8px; height:8px; background:#3fb950; border-radius:50%; margin-right:6px; box-shadow: 0 0 8px #3fb950;"></span> Live · Last sync: ${time}`;
     } catch (err) {
         console.error(err);
@@ -581,8 +600,18 @@ async function fetchData() {
     }
 }
 
+function updateBtn(btn) {
+    document.querySelectorAll('#tf-btns button').forEach(b => {
+        b.classList.remove('text-info', 'active');
+        b.classList.add('text-secondary');
+    });
+    btn.classList.remove('text-secondary');
+    btn.classList.add('text-info', 'active');
+    if (window._curve) buildChart(window._curve);
+}
+
 fetchData();
-setInterval(fetchData, 5000);
+setInterval(fetchData, 10000);
 </script>
 </body>
 </html>"""

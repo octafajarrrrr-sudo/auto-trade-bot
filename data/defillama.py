@@ -199,12 +199,15 @@ async def get_derivatives_overview() -> dict:
         "oi_elevated": oi_spike > 1.3,   # OI naik 30% dari rata-rata → potensi sweep
     }
 
-async def get_liquidations_summary() -> dict:
+async def get_liquidations_summary(chain: str = "all") -> dict:
     """
     Ringkasan liquidasi via DefiLlama.
     Deteksi cluster liquidasi yang bisa memicu sweep.
     """
-    data = await _get(f"{BASE}/liquidations/eth", ttl=300)  # cache 5 menit
+    # If chain is "all", we might want a different endpoint or just use it in the path
+    # DefiLlama uses chain name in lowercase in the path
+    target_chain = chain.lower()
+    data = await _get(f"{BASE}/liquidations/{target_chain}", ttl=300)  # cache 5 menit
     if not data:
         return {"available": False}
     positions = data.get("positions", [])

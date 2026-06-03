@@ -261,7 +261,7 @@ except Exception as e:
 # ── 12. backtest ───────────────────────────────────────
 print("\n[12] backtest.py")
 try:
-    from tests import backtest
+    import backtest
     ok("backtest module", "loaded OK")
 except Exception as e:
     fail("backtest", e)

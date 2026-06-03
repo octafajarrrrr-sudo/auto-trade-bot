@@ -1,0 +1,129 @@
+You are implementing Ticket A1: Critical and Logic Bug Fixes (P0 and P1, 19 bugs) for an automated crypto trading bot.
+
+Workspace root: D:\DHANI\New folder\project\2\5 auto trade\auto-scan-bot-modified\
+
+Before any changes, read these files to understand context:
+  BLUEPRINT.md
+  README.md
+  main.py
+  analysis/technical.py
+  analysis/analyzer.py
+  core/settings.py
+  core/config.py
+  bot.py
+  execution/ob_monitor.py
+  execution/ob_entry.py
+  execution/risk_manager.py
+
+Execution order is strict: fix all P0 bugs first, run tests as a checkpoint, then fix all P1 bugs.
+
+=========================
+P0 CRITICAL BUGS (7 total)
+=========================
+
+P0-02 Circular Import
+Create a new file core/portfolio_state.py. Move the function get_open_positions_count() from main.py (currently around line 210) into this new module. Update execution/ob_monitor.py line 173 and main.py to import the function from core.portfolio_state instead. After the change, verify with: python -c "import main; import execution.ob_monitor"
+
+P0-01 NameError ltf_ob
+In analysis/technical.py the LTF detection block (currently lines 1077 to 1082, which defines ltf_structure, ltf_displacement, ltf_fvg, ltf_ob, ltf_liquidity) must be MOVED to execute BEFORE the divergence calls on lines 1065 to 1069 which reference ltf_ob.get(...). Reorder so LTF detection runs first, then the divergence calls.
+
+P0-03 Race Condition sync_auto_trades
+In main.py: delete the entire sync_loop() function (around lines 506 to 515). Also delete the line app.create_task(sync_loop()) inside post_init. The execution_loop already calls sync_auto_trades() periodically around lines 241 to 243. Wrap that remaining call with an asyncio.Lock() as defensive measure against concurrent execution.
+
+P0-04 SL Gap 15 Minutes
+In execution/ob_entry.py lines 70 to 93 replace the single await asyncio.sleep(900) with a polling loop. The loop runs a maximum of 90 iterations, each iteration: await asyncio.sleep(10), then call binance.fetch_order(order_id) to check fill status. The instant a fill is detected, immediately call open_auto_trade() to place SL and TP orders. If the timeout is reached without a fill, cancel the limit order.
+
+P0-05 OB Tested Flag
+In analysis/technical.py lines 643 (bull order block) and 686 (bear order block) the current "tested" check is too loose and rejects about 95 percent of order blocks. Rewrite as follows:
+  For bull OB: tested = min(lows[i+1:n]) <= ob_mid
+  For bear OB: tested = max(highs[i+1:n]) >= ob_mid
+Where ob_mid = (ob_high + ob_low) / 2
+
+P0-06 GC DC Threshold
+In analysis/technical.py around line 755, change the guard "if n < 205:" to "if n < 200:". This unlocks Layer 10 (Golden Cross / Death Cross) scoring which currently always returns zero.
+
+P0-07 Tuple Unpacking Guard
+In main.py line 118, wrap the 7-tuple unpacking in try/except ValueError. On ValueError fallback to legacy 3-tuple handling:
+  report, bias, score = res[:3]
+  ticker, tech, fund, bd = None, {}, {}, {}
+
+CHECKPOINT after all P0 fixes:
+Run python tests/test_all.py and verify it passes before continuing to P1 bugs.
+
+=========================
+P1 LOGIC ERRORS (12 total)
+=========================
+
+P1-01 plus P1-11 Recalibrate MAX_SCORE
+In core/settings.py DEFAULTS change min_score from 9 to 12 and mod_score from 6 to 8.
+In analysis/analyzer.py lines 28 to 32 update the fallback in get_high_thresh() to return 12 and get_mod_thresh() to return 8.
+Update BLUEPRINT.md so all references to "14-pt scoring" become "17-pt scoring" and all threshold tables reflect the new values.
+
+P1-02 SL Logic Contradiction
+In analysis/technical.py lines 1245 to 1252 (BULLISH branch) and lines 1301 to 1305 (BEARISH branch) the current min/max chain can place the stop loss inside the OB zone. Rewrite both branches:
+  LONG path: compute sl_required = ob["ob_low"] - atr * 0.3. If (entry - sl_required) / entry > MAX_SL_PCT, set mode = "NO TRADE (SL too wide for OB structure)" and skip. Otherwise sl = sl_required.
+  SHORT path: compute sl_required = ob["ob_high"] + atr * 0.3. If (sl_required - entry) / entry > MAX_SL_PCT, set mode = "NO TRADE (SL too wide for OB structure)" and skip. Otherwise sl = sl_required.
+Remove the contradictory min/max chains entirely.
+
+P1-03 sent_score Parameter Misuse
+In main.py around line 355 the current code is: sent_multiplier = 75 if sent_score >= 1 else 40. Replace with proportional normalization:
+  sent_score_normalized = max(0, min(100, sent_score * 50 + 50))
+Pass sent_score_normalized into calculate_position_size as the sent_score argument so the extreme guard (>90 or <10) in execution/risk_manager.py line 79 becomes meaningful.
+
+P1-04 LONG Limit Momentum Check
+In execution/ob_monitor.py lines 60 to 69, before placing the LONG limit order, fetch the last completed 15m candle. Skip the entry attempt if last_candle.close is greater than or equal to last_candle.open (the candle must be bearish, indicating a pullback into the OB, not a bullish chase).
+
+P1-05 scoring_mode Preset System
+In core/settings.py:
+  Add to DEFAULTS: "scoring_mode": "intraday"
+  Define a module-level PRESETS dictionary:
+    swing:    tf_bias 1d,  tf_structure 4h,  tf_entry 1h,  max_sl_pct 0.08
+    intraday: tf_bias 4h,  tf_structure 1h,  tf_entry 15m, max_sl_pct 0.025
+    scalp:    tf_bias 1h,  tf_structure 15m, tf_entry 5m,  max_sl_pct 0.015
+  In load() apply the preset values when scoring_mode changes.
+
+P1-06 MAX_SL_PCT Settings Driven
+In analysis/technical.py line 1214 replace the constant MAX_SL_PCT = 0.05 with:
+  MAX_SL_PCT = cfg_get("max_sl_pct") or 0.025
+Add an import at the top of the file: from core.settings import get as cfg_get
+Add to core/settings.py DEFAULTS: "max_sl_pct": 0.025
+
+P1-07 Wyckoff Guard for New Symbols
+In analysis/technical.py inside detect_wyckoff_phase() (around lines 512 to 547) add a guard at the very top of the function:
+  if len(volumes) < 100:
+      return {"phase": "INSUFFICIENT_DATA", "confidence": 0, "details": "Need at least 100 candles"}
+Update the scoring layer in analysis/analyzer.py to handle the "INSUFFICIENT_DATA" phase gracefully (score equals 0, no penalty).
+
+P1-08 trade_mode Runtime Toggle
+Add to core/settings.py DEFAULTS: "trade_mode": "paper"
+In core/config.py make TRADE_MODE read from settings first, and fall back to the env var if not set.
+In bot.py add a new command handler /setmode_trade that accepts arguments live or paper. For the live case require a confirmation prompt: "WARNING: Switch to LIVE trading with REAL MONEY? Reply CONFIRM to proceed."
+
+P1-09 Missing Settings Keys
+Add to core/settings.py DEFAULTS:
+  "max_positions_per_sector": 1
+  "correlation_threshold": 0.75
+
+P1-10 detect_structure Lookback Standardization
+In analysis/technical.py line 1052 change to:
+  htf_structure = self.detect_structure(df_htf, lookback=5)
+Lines 1072 and 1078 already use lookback=3 — leave them.
+Add a docstring to detect_structure that documents the convention: "HTF uses lookback=5, MTF and LTF use lookback=3."
+
+P1-12 TP1 Dynamic Label
+In analysis/analyzer.py lines 448 and 677 replace the hardcoded label "TP1 (2R)" with a computed label:
+  For LONG: tp1_r = (tp["TP1"] - entry) / risk
+  For SHORT: tp1_r = (entry - tp["TP1"]) / risk
+Use the formatted string: f"TP1 ({tp1_r:.1f}R)"
+
+=========================
+ACCEPTANCE CRITERIA
+=========================
+- python tests/test_all.py passes
+- python tests/test_phase2.py passes
+- python -c "import main; import execution.ob_monitor" succeeds with no ImportError
+- BLUEPRINT.md updated for the 17-point scoring system
+- Make one git commit per bug with message format: fix(P0-01): brief description, or fix(P1-01): brief description
+- Backtest on BTC for 30 days yields at least 5 signals (was 0 to 1 before fixes)
+
+Start with P0-02 (circular import) first so all other modules can be imported cleanly. After each bug, briefly state which bug you fixed and what you changed. Then move to the next bug.

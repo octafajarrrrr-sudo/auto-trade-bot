@@ -441,6 +441,131 @@ async def cmd_portfolio(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not ok(update): return await deny(update)
     await update.message.reply_text(format_portfolio_heatmap(), parse_mode="Markdown")
 
+async def cmd_setfilter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ok(update): return await deny(update)
+    if len(ctx.args) < 2:
+        return await update.message.reply_text("Format: `/setfilter <type> on|off`\nTypes: vol, session, regime, liquidity, confluence", parse_mode="Markdown")
+    ftype = ctx.args[0].lower()
+    val = ctx.args[1].lower() == "on"
+    mapping = {
+        "vol": "volatility_filter_enabled", "session": "session_filter_enabled",
+        "regime": "regime_filter_enabled", "liquidity": "liquidity_tier_enabled",
+        "confluence": "confluence_boost_enabled"
+    }
+    if ftype in mapping:
+        set_val(mapping[ftype], val)
+        await update.message.reply_text(f"✅ Filter *{ftype}* set to {'ON' if val else 'OFF'}.", parse_mode="Markdown")
+    else:
+        await update.message.reply_text(f"❌ Filter type *{ftype}* not recognized.")
+
+async def cmd_setportfolio(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ok(update): return await deny(update)
+    if len(ctx.args) < 2 or ctx.args[0].lower() != "cap":
+        return await update.message.reply_text("Format: `/setportfolio cap N` (1-10)", parse_mode="Markdown")
+    try:
+        val = float(ctx.args[1])
+        if not 1 <= val <= 10: raise ValueError
+        set_val("portfolio_risk_cap_pct", val)
+        await update.message.reply_text(f"✅ Portfolio risk cap set to *{val}%*.", parse_mode="Markdown")
+    except ValueError:
+        await update.message.reply_text("❌ Nilai harus antara 1 dan 10.")
+
+async def cmd_setdynamic(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ok(update): return await deny(update)
+    if not ctx.args: return await update.message.reply_text("Format: `/setdynamic on|off`", parse_mode="Markdown")
+    val = ctx.args[0].lower() == "on"
+    set_val("dynamic_risk_enabled", val)
+    await update.message.reply_text(f"✅ Dynamic risk set to *{'ON' if val else 'OFF'}*.", parse_mode="Markdown")
+
+from core.settings import get as cfg_get, set_val as set_cfg
+from core.journal import get_full_stats
+from bt_engine.scheduled import run_weekly_baseline_check, send_drift_alert
+
+# ... (rest of bot.py)
+
+async def cmd_setpartial(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ok(update): return await deny(update)
+    if len(ctx.args) < 1: return await update.message.reply_text("Format: `/setpartial 50_50|30_30_30_10|100_TP1`", parse_mode="Markdown")
+    val = ctx.args[0]
+    set_cfg("tp_partial", val)
+    await update.message.reply_text(f"✅ TP partial mode set to *{val}*.", parse_mode="Markdown")
+
+async def cmd_settrail(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ok(update): return await deny(update)
+    if not ctx.args: return await update.message.reply_text("Format: `/settrail adaptive|fixed`", parse_mode="Markdown")
+    val = ctx.args[0].lower() == "adaptive"
+    set_cfg("adaptive_trailing_enabled", val)
+    await update.message.reply_text(f"✅ Adaptive trailing set to *{'ON' if val else 'OFF'}*.", parse_mode="Markdown")
+
+async def cmd_settimedecay(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ok(update): return await deny(update)
+    if not ctx.args: return await update.message.reply_text("Format: `/settimedecay on|off`", parse_mode="Markdown")
+    val = ctx.args[0].lower() == "on"
+    set_cfg("time_decay_sl_enabled", val)
+    await update.message.reply_text(f"✅ Time-decay SL set to *{'ON' if val else 'OFF'}*.", parse_mode="Markdown")
+
+async def cmd_setblacklist(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ok(update): return await deny(update)
+    if not ctx.args: return await update.message.reply_text("Format: `/setblacklist on|off`", parse_mode="Markdown")
+    val = ctx.args[0].lower() == "on"
+    set_cfg("catalyst_blacklist_enabled", val)
+    await update.message.reply_text(f"✅ Catalyst blacklist set to *{'ON' if val else 'OFF'}*.", parse_mode="Markdown")
+
+async def cmd_setdrift(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ok(update): return await deny(update)
+    if not ctx.args: return await update.message.reply_text("Format: `/setdrift on|off`", parse_mode="Markdown")
+    val = ctx.args[0].lower() == "on"
+    set_cfg("weekly_drift_check_enabled", val)
+    await update.message.reply_text(f"✅ Weekly drift check set to *{'ON' if val else 'OFF'}*.", parse_mode="Markdown")
+
+async def cmd_setbaseline(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ok(update): return await deny(update)
+    # Copy latest summary to baseline.json
+    from pathlib import Path
+    import shutil
+    reports = Path("bt_engine/reports")
+    subdirs = sorted([d for d in reports.iterdir() if d.is_dir()], key=os.path.getmtime, reverse=True)
+    if not subdirs: return await update.message.reply_text("❌ No reports found.")
+    
+    latest_summary = subdirs[0] / "summary.json"
+    if not latest_summary.exists(): return await update.message.reply_text("❌ Summary not found in latest report.")
+    
+    with open(latest_summary, "r") as f: summary = json.load(f)
+    
+    # Save as new baseline
+    baseline = {
+        "created_at": datetime.now(timezone.utc).isoformat()[:10],
+        "metrics": summary[0]["metrics"],
+        "config": summary[0]["params"]
+    }
+    with open("bt_engine/baseline.json", "w") as f: json.dump(baseline, f, indent=2)
+    
+    await update.message.reply_text("✅ Baseline updated from latest backtest.", parse_mode="Markdown")
+
+async def cmd_backtest_quick(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ok(update): return await deny(update)
+    await update.message.reply_text("⏳ Running quick backtest drift check...")
+    report = await asyncio.to_thread(run_weekly_baseline_check)
+    if report:
+        if report.alert_triggered:
+            await send_drift_alert(report)
+        else:
+            await update.message.reply_text("✅ Drift check passed. No significant drift detected.", parse_mode="Markdown")
+    else:
+        await update.message.reply_text("❌ Drift check failed.")
+
+async def cmd_metrics(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ok(update): return await deny(update)
+    stats = get_full_stats()
+    msg = (
+        f"📊 <b>Rolling Performance Metrics</b>\n\n"
+        f"WR: {stats['winrate_pct']}% · PF: {stats['profit_factor']}\n"
+        f"Expectancy: {stats['expectancy']}R\n"
+        f"Total PnL: {stats['total_pnl_pct']}%\n"
+        f"Current Streak: {stats['current_streak']}"
+    )
+    await update.message.reply_text(msg, parse_mode="HTML")
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # CONVERSATION HANDLER — Free-text input
@@ -1122,6 +1247,18 @@ async def post_init(app):
         BotCommand("portfolio", "Lihat heatmap portofolio"),
         BotCommand("closepapr", "Tutup paper: /closepapr 3 98000"),
         BotCommand("setmode_trade", "Toggle Paper/Live trade"),
+        BotCommand("setfilter", "Toggle quality filters"),
+        BotCommand("setportfolio", "Set portfolio risk cap"),
+        BotCommand("setdynamic", "Toggle dynamic risk sizing"),
+        BotCommand("setkelly", "Toggle Kelly sizing"),
+        BotCommand("setpartial", "Set TP partial mode"),
+        BotCommand("settrail", "Toggle adaptive trailing"),
+        BotCommand("settimedecay", "Toggle time-decay SL"),
+        BotCommand("setblacklist", "Toggle catalyst blacklist"),
+        BotCommand("setdrift", "Toggle weekly drift check"),
+        BotCommand("setbaseline", "Update baseline.json"),
+        BotCommand("backtest_quick", "Run manual drift check"),
+        BotCommand("metrics", "Show performance metrics"),
         BotCommand("cancel",    "Batalkan input"),
     ])
 
@@ -1138,6 +1275,18 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("portfolio", cmd_portfolio))
     app.add_handler(CommandHandler("closepapr", cmd_closepapr))
     app.add_handler(CommandHandler("setmode_trade", cmd_setmode_trade))
+    app.add_handler(CommandHandler("setfilter", cmd_setfilter))
+    app.add_handler(CommandHandler("setportfolio", cmd_setportfolio))
+    app.add_handler(CommandHandler("setdynamic", cmd_setdynamic))
+    app.add_handler(CommandHandler("setkelly", cmd_setkelly))
+    app.add_handler(CommandHandler("setpartial", cmd_setpartial))
+    app.add_handler(CommandHandler("settrail", cmd_settrail))
+    app.add_handler(CommandHandler("settimedecay", cmd_settimedecay))
+    app.add_handler(CommandHandler("setblacklist", cmd_setblacklist))
+    app.add_handler(CommandHandler("setdrift", cmd_setdrift))
+    app.add_handler(CommandHandler("setbaseline", cmd_setbaseline))
+    app.add_handler(CommandHandler("backtest_quick", cmd_backtest_quick))
+    app.add_handler(CommandHandler("metrics", cmd_metrics))
 
     # ConversationHandler HARUS di atas CallbackQueryHandler tanpa pattern.
     # Handler diperiksa berurutan — jika handle_callback masuk duluan,

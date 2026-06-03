@@ -151,12 +151,26 @@ def is_in_cooldown(symbol: str) -> bool:
     except Exception:
         return False
 
+def cleanup_zombie_zones():
+    """Set status 'ENTERING' yang macet kembali ke 'EXPIRED'."""
+    try:
+        with sqlite3.connect(DB_PATH) as c:
+            n = c.execute("UPDATE ob_zones SET status='EXPIRED' WHERE status='ENTERING'").rowcount
+            if n > 0:
+                logger.info(f"[OBMonitor] Cleaned up {n} zombie ENTERING zones")
+    except Exception as e:
+        logger.warning(f"[OBMonitor] cleanup_zombie_zones error: {e}")
+
 async def ob_monitor_loop(app):
     import ccxt
     from core.config import BINANCE_API_KEY, BINANCE_SECRET_KEY
     from execution.ob_entry import execute_ob_entry
     from core.settings import get as cfg_get
     logger.info("[OBMonitor] Loop started")
+    
+    # Clean up any stuck ENTERING status from previous run
+    cleanup_zombie_zones()
+    
     await asyncio.sleep(15)
 
     # Bug fix: inisialisasi exchange SEKALI di luar loop

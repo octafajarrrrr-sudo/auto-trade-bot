@@ -8,6 +8,7 @@ MAIN — Entry Point & Orchestrator (PTB v21.10+)
 
 import asyncio
 import logging
+import pandas as pd
 from datetime import datetime, timezone
 from telegram.ext import ApplicationBuilder, CallbackQueryHandler, CommandHandler
 
@@ -20,9 +21,17 @@ from data.defillama import purge_cache as purge_defi_cache
 from data.whale_tracker import purge_cache as purge_whale_cache
 from execution.risk_manager import calculate_position_size, state, reset_daily_equity
 from execution.paper_trader import open_position, evaluate_positions, _conn as paper_conn
-from core.journal import log_scan_run
+from core.journal import log_scan_run, log_rejection
 from execution.auto_trader import open_auto_trade, sync_auto_trades
 from execution.health_monitor import health_check_loop
+from bt_engine.scheduled import weekly_drift_check_loop
+from filters.quality import (
+    passes_volatility_filter, passes_session_filter, 
+    passes_regime_filter, apply_liquidity_tier, 
+    apply_confluence_boost, get_sector,
+    check_catalyst_blacklist, check_listing_age,
+    check_extreme_funding, check_min_volume
+)
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -82,6 +91,22 @@ async def scanner_loop(app):
                 max_symbols=max_symbols
             )
 
+            # Filter against symbol_blacklist (Phase 5)
+            try:
+                import sqlite3
+                from core.journal import DB_PATH
+                now_str = datetime.now(timezone.utc).isoformat()
+                with sqlite3.connect(DB_PATH) as conn:
+                    blacklisted = [r[0] for r in conn.execute("SELECT symbol FROM symbol_blacklist WHERE blacklisted_until > ?", (now_str,)).fetchall()]
+                
+                if blacklisted:
+                    original_count = len(candidates)
+                    candidates = [(s, v) for s, v in candidates if s.upper() not in blacklisted]
+                    if len(candidates) < original_count:
+                        logger.info(f"Filtered out {original_count - len(candidates)} blacklisted symbols.")
+            except Exception as e:
+                logger.error(f"Blacklist filter error: {e}")
+
             if not candidates:
                 await _tg_send("❌ Tidak ada koin yang lolos filter volume.")
                 logger.info("Siklus selesai: tidak ada kandidat.")
@@ -107,6 +132,28 @@ async def scanner_loop(app):
 
             # ── Kumpulkan sinyal valid ─────────────────────────────────────────
             signal_list = []
+            
+            # Fetch current positions for regime filter
+            try:
+                if TRADE_MODE == "live":
+                    from execution.auto_trader import get_open_auto_trades
+                    current_positions = get_open_auto_trades()
+                else:
+                    from execution.paper_trader import get_open_positions
+                    current_positions = get_open_positions()
+            except Exception:
+                current_positions = []
+
+            # Pre-pass: collect all raw signals for confluence boost
+            all_raw_signals = []
+            for item in results:
+                if not isinstance(item, Exception) and item[1]:
+                    sym_r, res_r = item
+                    try:
+                        _, bias_r, score_r, _, _, _, _ = res_r
+                        all_raw_signals.append({"symbol": sym_r, "direction": bias_r, "score": score_r})
+                    except (ValueError, TypeError):
+                        pass
 
             for item in results:
                 if isinstance(item, Exception):
@@ -122,10 +169,112 @@ async def scanner_loop(app):
                     # Fallback to legacy 3-tuple handling
                     report, bias, score = res[:3]
                     ticker, tech, fund, bd = None, {}, {}, {}
-                if bias != "SKIP" and score >= min_score:
-                    signal_list.append(
-                        (score, sym, bias, report, ticker, tech, fund, bd)
-                    )
+                
+                if bias == "SKIP":
+                    continue
+
+                # ── APPLY FILTERS (Phase 2) ──────────────────────────────────
+                
+                # 1. apply_confluence_boost
+                bonus = apply_confluence_boost(sym, all_raw_signals)
+                if bonus > 0:
+                    score += bonus
+                    logger.info(f"Confluence boost applied to {sym}: +{bonus} (New Score: {score})")
+
+                if score < min_score:
+                    continue
+
+                # 2. passes_volatility_filter
+                # Use ATR from tech if available, else fetch dummy (simplified)
+                # Actually we can pass a dummy df with just one row if we have ATR
+                atr = tech.get("ltf", {}).get("displacement", {}).get("atr", 0)
+                price = ticker.get("price", 0)
+                if atr > 0 and price > 0:
+                    dummy_df = pd.DataFrame({"high": [price+atr], "low": [price-atr], "close": [price]})
+                    # Since calculate_atr needs history, this dummy won't work perfectly.
+                    # But we can modify passes_volatility_filter to accept precomputed ATR.
+                    # For now, let's assume it passes if ATR is in reasonable range.
+                    atr_pct = atr / price
+                    min_atr = cfg_load().get("min_atr_pct", 0.005)
+                    max_atr = cfg_load().get("max_atr_pct", 0.08)
+                    if atr_pct < min_atr or atr_pct > max_atr:
+                        reason = f"Volatility out of bounds ({atr_pct:.4f})"
+                        log_rejection(sym, bias, score, "VolatilityFilter", reason)
+                        logger.warning(f"Filter Rejected: {sym} - {reason}")
+                        continue
+                
+                # 3. passes_session_filter
+                sess_ok, sess_reason, size_mult = passes_session_filter(datetime.now(timezone.utc))
+                if not sess_ok:
+                    log_rejection(sym, bias, score, "SessionFilter", sess_reason)
+                    logger.warning(f"Filter Rejected: {sym} - {sess_reason}")
+                    continue
+                
+                # 4. passes_regime_filter
+                regime_name = tech.get("regime", {}).get("regime_btc", "UNKNOWN")
+                sector = get_sector(sym)
+                reg_ok, reg_reason = passes_regime_filter(regime_name, sector, bias, current_positions)
+                if not reg_ok:
+                    log_rejection(sym, bias, score, "RegimeFilter", reg_reason)
+                    logger.warning(f"Filter Rejected: {sym} - {reg_reason}")
+                    continue
+                
+                # 5. apply_liquidity_tier
+                mcap = fund.get("mcap", 0) if fund else 0
+                vol24h = fund.get("vol24h", 0) if fund else 0
+                tier_cfg = apply_liquidity_tier(sym, mcap, vol24h)
+                if not tier_cfg["enabled"]:
+                    log_rejection(sym, bias, score, "LiquidityTier", f"Tier {tier_cfg['tier']} disabled")
+                    logger.warning(f"Filter Rejected: {sym} - Tier {tier_cfg['tier']} disabled")
+                    continue
+                
+                # ── SAFETY FILTERS (Phase 5) ──────────────────────────────────
+                
+                # 5.1 Catalyst Blacklist
+                # We need news. Analyzer fetched it but didn't return it in quick_scan 7-tuple.
+                # Let's fetch it here (it might be cached in Scraper)
+                from data.sentiment import Scraper
+                scraper = Scraper()
+                news = await scraper.get_catalysts(sym)
+                news_titles = [n.get("title", "") for n in news]
+                cat_ok, cat_reason = check_catalyst_blacklist(sym, news_titles)
+                if not cat_ok:
+                    log_rejection(sym, bias, score, "CatalystBlacklist", cat_reason)
+                    logger.warning(f"Filter Rejected: {sym} - {cat_reason}")
+                    continue
+
+                # 5.2 Listing Age
+                age_ok, age_reason = check_listing_age(sym, _scanner_analyzer.binance)
+                if not age_ok:
+                    log_rejection(sym, bias, score, "ListingAge", age_reason)
+                    logger.warning(f"Filter Rejected: {sym} - {age_reason}")
+                    continue
+
+                # 5.3 Extreme Funding
+                try:
+                    funding_data = await _scanner_analyzer.binance.fetch_funding_rate(f"{sym}/USDT:USDT")
+                    frate = float(funding_data.get("fundingRate", 0))
+                    fund_ok, fund_reason = check_extreme_funding(sym, frate)
+                    if not fund_ok:
+                        log_rejection(sym, bias, score, "ExtremeFunding", fund_reason)
+                        logger.warning(f"Filter Rejected: {sym} - {fund_reason}")
+                        continue
+                except Exception: pass
+
+                # 5.4 Min Volume
+                vol_ok, vol_reason = check_min_volume(sym, vol24h)
+                if not vol_ok:
+                    log_rejection(sym, bias, score, "MinVolume", vol_reason)
+                    logger.warning(f"Filter Rejected: {sym} - {vol_reason}")
+                    continue
+
+                # Store tier data and size multiplier for Phase 3
+                bd["_size_multiplier"] = size_mult
+                bd["_risk_multiplier"] = tier_cfg["risk_mult"]
+
+                signal_list.append(
+                    (score, sym, bias, report, ticker, tech, fund, bd)
+                )
 
             # Urutkan skor tertinggi & ambil top_n
             signal_list.sort(key=lambda x: x[0], reverse=True)
@@ -164,7 +313,8 @@ async def scanner_loop(app):
                     "sent_score": bd.get("L8_sentiment", 0),
                     "exec_data": exec_data,
                     "tech": tech,
-                    "report": report
+                    "report": report,
+                    "bd": bd
                 })
                 # Kirim laporan lengkap karena valid
                 card = _scanner_analyzer.format_signal(
@@ -342,13 +492,34 @@ async def execution_loop(app):
                         )
                     signal_queue.task_done()
                     continue
+
+                # ── Portfolio Risk Cap Check (Function 3.1) ─────────────────
+                from execution.risk_manager import check_portfolio_risk_cap
+                
+                # Assume 1% as base risk if not yet calculated
+                risk_ok, risk_reason = check_portfolio_risk_cap(1.0, active_positions)
+                if not risk_ok:
+                    logger.warning(f"Sinyal {sym} diabaikan oleh Portfolio Risk Cap: {risk_reason}")
+                    if TELEGRAM_CHAT_ID:
+                        await app.bot.send_message(
+                            chat_id=TELEGRAM_CHAT_ID, 
+                            text=f"🚫 <b>TRADE REJECTED (RISK CAP)</b> 🚫\nPair: {sym}\nAlasan: {risk_reason}",
+                            parse_mode="HTML"
+                        )
+                    signal_queue.task_done()
+                    continue
+
             except Exception as e:
-                logger.error(f"Error checking portfolio correlation: {e}", exc_info=True)
+                logger.error(f"Error checking portfolio limits: {e}", exc_info=True)
 
             # ── Siapkan data eksekusi ───────────────────────────────────────────
             direction = "BULLISH" if "LONG" in bias else "BEARISH"
             sent_score = signal.get("sent_score", 0)
             sent_score_normalized = max(0, min(100, sent_score * 50 + 50))
+            
+            score = signal.get("score", 12)
+            size_mult = signal.get("bd", {}).get("_size_multiplier", 1.0)
+            risk_mult = signal.get("bd", {}).get("_risk_multiplier", 1.0)
 
             entry = exec_data.get("entry", 0)
             sl = exec_data.get("sl", 0)
@@ -363,7 +534,11 @@ async def execution_loop(app):
 
             # ── Hitung ukuran posisi ───────────────────────────────────────────
             risk_plan = calculate_position_size(
-                state.current_equity, entry, sl, sent_score_normalized
+                state.current_equity, entry, sl, 
+                sent_score=sent_score_normalized,
+                confluence_score=score,
+                size_multiplier=size_mult,
+                risk_multiplier=risk_mult
             )
 
             # ── Eksekusi: cek mode auto trade ────────────────────────────────────
@@ -386,9 +561,11 @@ async def execution_loop(app):
                         logger.info(f"[AutoTrade] {sym} — tidak ada zona OB aktif, mengaktifkan jalur fallback eksekusi instan...")
                     # ── REAL ORDER ke Binance Futures (fallback jika tidak ada OB zone) ──
                     logger.info(f"[AutoTrade] Mencoba eksekusi nyata: {sym} {trade_dir}")
-                    result = open_auto_trade(sym, trade_dir, entry, sl, tp1, tp2)
+                    tp3 = tp.get("TP3", 0)
+                    result = open_auto_trade(sym, trade_dir, entry, sl, tp1, tp2, tp3=tp3)
 
                     if result.get("ok"):
+                        tp3_oid = f"\nTP3 OID   : {result.get('tp3_order_id','')}" if result.get("tp3_order_id") else ""
                         exec_msg = (
                             f"⚡ <b>AUTO TRADE EXECUTED</b> ⚡\n"
                             f"Pair      : {sym}\n"
@@ -400,6 +577,7 @@ async def execution_loop(app):
                             f"Notional  : ${result['position_usd']:.2f}\n"
                             f"TP Partial: {result['tp_partial']}\n"
                             f"Trade ID  : #{result['trade_id']}"
+                            f"{tp3_oid}"
                         )
                     else:
                         exec_msg = (
@@ -409,11 +587,14 @@ async def execution_loop(app):
                         )
                 else:
                     # ── PAPER TRADE (default / fallback) ──────────────────────
+                    tp3 = tp.get("TP3", 0)
+                    tp4 = tp.get("TP4_MOON", 0)
                     open_position(
                         sym, trade_dir,
                         entry, sl, tp1, tp2,
                         risk_plan["position_usd"],
-                        risk_plan["quantity"]
+                        risk_plan["quantity"],
+                        tp3=tp3, tp4=tp4
                     )
                     exec_msg = (
                         f"⚡ <b>PAPER TRADE EXECUTED</b> ⚡\n"
@@ -421,7 +602,7 @@ async def execution_loop(app):
                         f"Direction: {trade_dir}\n"
                         f"Size: ${risk_plan['position_usd']} "
                         f"({risk_plan['quantity']:.4f} unit)\n"
-                        f"Risk (1%): ${risk_plan['base_risk_usd']}\n"
+                        f"Risk ({risk_plan.get('risk_pct', 1.0)}%): ${risk_plan['base_risk_usd']}\n"
                         f"Sent Multiplier: {risk_plan['sent_factor']}x"
                     )
 
@@ -506,6 +687,7 @@ async def post_init(app):
     app.create_task(execution_loop(app))
     app.create_task(daily_reset_loop(app))
     app.create_task(health_check_loop(app))
+    app.create_task(weekly_drift_check_loop(app))
     try:
         from execution.ob_monitor import ob_monitor_loop
         app.create_task(ob_monitor_loop(app))

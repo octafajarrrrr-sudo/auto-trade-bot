@@ -1,10 +1,14 @@
 
+# DEPRECATED: Use bt_engine.run instead. Will be removed after B2 ticket complete.
+import logging
 import ccxt
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta, timezone
 from analysis.technical import TechnicalEngine
 import asyncio
+
+logger = logging.getLogger(__name__)
 
 engine = TechnicalEngine(type('obj', (object,), {'info': lambda x: None}))
 
@@ -209,4 +213,5 @@ def run_backtest():
     print(f" Total PnL    : ${tot_pnl:.2f}")
 
 if __name__ == "__main__":
+    logger.warning("DEPRECATED: Use bt_engine.run instead. Will be removed after B2 ticket complete.")
     run_backtest()
