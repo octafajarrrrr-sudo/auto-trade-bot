@@ -640,7 +640,8 @@ class TechnicalEngine:
                             sweep = True
                             strength += 2
 
-                        tested = any(lows[k] <= highs[i] and closes[k] >= lows[i] for k in range(i+1, n))
+                        ob_mid = (highs[i] + lows[i]) / 2
+                        tested = min(lows[i+1:n]) <= ob_mid
                         fresh = closes[-1] > highs[i]
 
                         if tested:
@@ -683,7 +684,8 @@ class TechnicalEngine:
                             sweep = True
                             strength += 2
 
-                        tested = any(highs[k] >= lows[i] and closes[k] <= highs[i] for k in range(i+1, n))
+                        ob_mid = (highs[i] + lows[i]) / 2
+                        tested = max(highs[i+1:n]) >= ob_mid
                         fresh = closes[-1] < lows[i]
 
                         if tested:
