@@ -79,6 +79,8 @@ class TechnicalEngine:
     # ──────────────────────────────────────────────────────────────────────
     def detect_structure(self, df, lookback=5):
         """
+        HTF uses lookback=5, MTF and LTF use lookback=3.
+        
         BOS = Break Of Structure: harga CLOSE menembus swing level signifikan.
         CHoCH = Change of Character: perubahan arah dari LH+LL ke HH+HL atau sebaliknya.
 
@@ -1055,7 +1057,7 @@ class TechnicalEngine:
             return None
 
         # ── HTF (H4) — Trend Bias ──────────────────────────────────────
-        htf_structure = self.detect_structure(df_htf)
+        htf_structure = self.detect_structure(df_htf, lookback=5)
         htf_wyckoff   = self.detect_wyckoff_phase(df_htf)
         htf_liquidity = self.detect_liquidity_sweep(df_htf)
         htf_fvg       = self.detect_fvg(df_htf)
