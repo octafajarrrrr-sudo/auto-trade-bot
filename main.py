@@ -207,18 +207,7 @@ async def scanner_loop(app):
             await asyncio.sleep(60)  # tunggu sebelum retry
 
 
-def get_open_positions_count() -> int:
-    from core.settings import get as _cfg_get
-    if _cfg_get("auto_trade_enabled"):
-        from execution.auto_trader import get_open_auto_trades
-        return len(get_open_auto_trades())
-    else:
-        try:
-            with paper_conn() as conn:
-                row = conn.execute("SELECT COUNT(*) FROM positions WHERE status='OPEN'").fetchone()
-                return row[0] if row else 0
-        except Exception:
-            return 0
+from core.portfolio_state import get_open_positions_count
 
 
 # ══════════════════════════════════════════════════════════════════════════════

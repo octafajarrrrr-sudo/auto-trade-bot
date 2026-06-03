@@ -170,7 +170,7 @@ async def ob_monitor_loop(app):
                 await asyncio.sleep(30); continue
 
             # Fix: cek max posisi sebelum proses apapun
-            from main import get_open_positions_count
+            from core.portfolio_state import get_open_positions_count
             max_open    = int(cfg_get("max_open_positions") or 3)
             current_open = get_open_positions_count()
             if current_open >= max_open:
