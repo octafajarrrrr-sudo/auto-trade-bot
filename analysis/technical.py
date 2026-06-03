@@ -5,6 +5,7 @@ Min RR 1:2 | Max SL 5%
 """
 import numpy as np
 import pandas as pd
+from core.settings import get as cfg_get
 
 
 class TechnicalEngine:
@@ -1213,7 +1214,7 @@ class TechnicalEngine:
         # ---------------------------------------------
         atr           = ltf_displacement["atr"]
 
-        MAX_SL_PCT = 0.05
+        MAX_SL_PCT = cfg_get("max_sl_pct") or 0.025
         # MIN_SL_PCT removed — SL ditentukan OB boundary + ATR
         MIN_RR     = 2.0
 

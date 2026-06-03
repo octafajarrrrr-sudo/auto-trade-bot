@@ -28,6 +28,7 @@ DEFAULTS = {
     "leverage":           5,
     "tp_partial":         "TP1",
     "max_holding_hours":  48,
+    "max_sl_pct":         0.025,
 }
 
 PRESETS = {
